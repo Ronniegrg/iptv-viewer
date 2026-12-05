@@ -10,26 +10,28 @@ export const useKeyboardShortcuts = ({
   onVolumeUp,
   onVolumeDown,
   onToggleDarkMode,
+  onOpenQuickSearch,
 }) => {
   useEffect(() => {
     const handleKeyDown = (e) => {
-      // Ignore if user is typing in an input field
-      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") {
+      if (
+        e.target.tagName === "INPUT" ||
+        e.target.tagName === "TEXTAREA" ||
+        e.target.tagName === "SELECT"
+      ) {
         return;
       }
 
-      // Channel navigation
       if (e.key === "ArrowRight") {
         onNextChannel?.();
       } else if (e.key === "ArrowLeft") {
         onPreviousChannel?.();
       }
 
-      // Player controls
       if (e.key === "f" || e.key === "F") {
         onToggleFullscreen?.();
       } else if (e.key === " ") {
-        e.preventDefault(); // Prevent page scroll
+        e.preventDefault();
         onTogglePlayPause?.();
       } else if (e.key === "m" || e.key === "M") {
         onToggleMute?.();
@@ -39,11 +41,13 @@ export const useKeyboardShortcuts = ({
         onVolumeDown?.();
       }
 
-      // UI controls
       if (e.key === "c" || e.key === "C") {
         onToggleChannelList?.();
       } else if (e.key === "d" || e.key === "D") {
         onToggleDarkMode?.();
+      } else if (e.key === "g" || e.key === "G") {
+        e.preventDefault();
+        onOpenQuickSearch?.();
       }
     };
 
@@ -59,5 +63,6 @@ export const useKeyboardShortcuts = ({
     onVolumeUp,
     onVolumeDown,
     onToggleDarkMode,
+    onOpenQuickSearch,
   ]);
 };

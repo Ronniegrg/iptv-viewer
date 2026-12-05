@@ -29,6 +29,7 @@ import {
   EyeOff,
   Repeat,
   Lock,
+  Radio,
 } from "lucide-react";
 import "./VideoPlayer.css";
 import ChannelList from "./ChannelList";
@@ -114,6 +115,28 @@ const isEmbedPlatform = (url) => {
   );
 };
 
+const isAudioOnlyChannel = (channel) => {
+  if (!channel) return false;
+  if (channel.radio) return true;
+  return /\.(mp3|aac|wav|m4a|ogg|opus)(\?|#|$)/i.test(channel.url || "");
+};
+
+const canPlayDirectWithoutProxy = (url) => {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!isHttpsPage()) return true;
+  if (/^https:\/\//i.test(trimmed)) return true;
+  return Boolean(upgradeHttpToHttpsIfEligible(trimmed));
+};
+
+const formatShortClock = (ms) => {
+  if (!ms) return "";
+  return new Date(ms).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+};
+
 const validateChannel = (channel) => {
   if (!channel) return { valid: false, reason: "No channel provided" };
   if (!channel.url) return { valid: false, reason: "No URL provided" };
@@ -185,6 +208,8 @@ const VideoPlayer = ({
   const [logoFailed, setLogoFailed] = useState(false);
   const [proxyInput, setProxyInput] = useState(apiBaseUrl || "");
   const [proxyInputError, setProxyInputError] = useState("");
+  const [usePublicProxy, setUsePublicProxy] = useState(false);
+  const [liveEpg, setLiveEpg] = useState(null);
   const [autoSkip, setAutoSkip] = useState(() => {
     try {
       const stored = localStorage.getItem("iptv-auto-skip");
@@ -202,6 +227,13 @@ const VideoPlayer = ({
   const [showChannelListOverlay, setShowChannelListOverlay] = useState(false);
   const [showChannelInfoOverlay, setShowChannelInfoOverlay] = useState(false);
   const channelInfoTimeoutRef = useRef(null);
+
+  const effectiveUsePublicProxy =
+    isStaticDeployment &&
+    !proxyEnabled &&
+    Boolean(channel?.url) &&
+    !isEmbedPlatform(channel?.url) &&
+    (usePublicProxy || !canPlayDirectWithoutProxy(channel?.url));
 
   const nudgeToBuffered = useCallback(() => {
     const internal = videoRef.current?.getInternalPlayer();
@@ -290,6 +322,18 @@ const VideoPlayer = ({
         type: normalizedError.type,
       });
 
+      if (
+        isStaticDeployment &&
+        !proxyEnabled &&
+        !effectiveUsePublicProxy &&
+        channel?.url &&
+        !isEmbedPlatform(channel.url)
+      ) {
+        setUsePublicProxy(true);
+        dispatch({ type: "RETRY" });
+        return;
+      }
+
       const baseErrorInfo = getErrorDetails(normalizedError);
       let errorInfo = baseErrorInfo;
 
@@ -306,7 +350,7 @@ const VideoPlayer = ({
             type: "MIXED_CONTENT",
             title: "Blocked on HTTPS (Mixed Content)",
             message: triedUpgrade
-              ? "This http:// stream could not be upgraded to HTTPS, and browsers block plain http:// streams on HTTPS sites like GitHub Pages."
+              ? "This http:// stream could not be upgraded to HTTPS or proxied, and browsers block plain http:// streams on HTTPS sites like GitHub Pages."
               : "This channel uses an insecure http:// stream URL, which browsers block on HTTPS sites such as GitHub Pages.",
             suggestion:
               "Filter to HTTPS-only streams or connect a proxy server below to play http:// channels.",
@@ -345,7 +389,14 @@ const VideoPlayer = ({
         onError(normalizedError);
       }
     },
-    [channel, onError, markChannelDead, nudgeToBuffered, proxyEnabled]
+    [
+      channel,
+      onError,
+      markChannelDead,
+      nudgeToBuffered,
+      proxyEnabled,
+      effectiveUsePublicProxy,
+    ]
   );
 
   // Reset player state when channel changes
@@ -360,6 +411,7 @@ const VideoPlayer = ({
     setSubtitleTracks([]);
     setSelectedSubtitleTrack(-1);
     setErrorCountdown(5);
+    setUsePublicProxy(false);
 
     if (channel) {
       const validation = validateChannel(channel);
@@ -373,6 +425,7 @@ const VideoPlayer = ({
       }
       if (
         !proxyEnabled &&
+        !isStaticDeployment &&
         isHttpsPage() &&
         /^http:\/\//i.test(channel.url.trim()) &&
         !upgradeHttpToHttpsIfEligible(channel.url)
@@ -392,6 +445,36 @@ const VideoPlayer = ({
       hlsCleanupRef.current = null;
     };
   }, [channel, handleError, proxyEnabled]);
+
+  // Fetch live Now-Playing EPG program for the active channel when proxy is available
+  useEffect(() => {
+    if (!channel?.tvgId || !proxyEnabled) {
+      return;
+    }
+    let cancelled = false;
+    const params = new URLSearchParams({ tvgId: channel.tvgId });
+    if (epgUrl) {
+      params.set("epgUrl", epgUrl);
+    }
+
+    fetch(buildApiUrl(`/api/epg?${params.toString()}`))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled) {
+          setLiveEpg(data?.current ? data : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLiveEpg(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      setLiveEpg(null);
+    };
+  }, [channel?.tvgId, epgUrl, proxyEnabled]);
 
   const syncHlsTracks = useCallback((hls) => {
     if (!hls) return;
@@ -852,12 +935,54 @@ const VideoPlayer = ({
     }
   };
 
+  const handleStageDoubleClick = useCallback(
+    (e) => {
+      if (
+        e.target.closest(
+          ".player-controls-overlay, .video-error-overlay, .fullscreen-search-overlay, .fullscreen-channel-list-overlay, button, select, input, details"
+        )
+      ) {
+        return;
+      }
+      handleToggleFullscreen();
+    },
+    [handleToggleFullscreen]
+  );
+
+  const handleStageTouchEnd = useCallback(
+    (e) => {
+      if (
+        e.target.closest(
+          ".player-controls-overlay, .video-error-overlay, .fullscreen-search-overlay, .fullscreen-channel-list-overlay, button, select, input, details"
+        )
+      ) {
+        return;
+      }
+      if (!state.hasError && state.isPlaying) {
+        setControlsVisible((prev) => {
+          const next = !prev;
+          if (next) {
+            scheduleControlsHide();
+          }
+          return next;
+        });
+      }
+    },
+    [state.hasError, state.isPlaying, scheduleControlsHide]
+  );
+
+  const handleOpenQuickSearch = useCallback(() => {
+    setShowSearchBar(true);
+    setSearchValue("");
+  }, []);
+
   useKeyboardShortcuts({
     onToggleFullscreen: handleToggleFullscreen,
     onTogglePlayPause: handleTogglePlayPause,
     onToggleMute: handleToggleMute,
     onVolumeUp: handleVolumeUp,
     onVolumeDown: handleVolumeDown,
+    onOpenQuickSearch: handleOpenQuickSearch,
   });
 
   const getProxiedUrl = (url) => {
@@ -870,7 +995,7 @@ const VideoPlayer = ({
       if (proxyEnabled) {
         return buildApiUrl(`/api/stream-proxy?url=${encodeURIComponent(trimmed)}`);
       }
-      if (isStaticDeployment) {
+      if (effectiveUsePublicProxy) {
         return buildPublicProxyUrl(trimmed);
       }
       if (isHttpsPage()) {
@@ -990,10 +1115,50 @@ const VideoPlayer = ({
             {metaParts.length > 0 && (
               <div className="now-playing-meta">{metaParts.join(" · ")}</div>
             )}
+            {liveEpg?.current && (
+              <div className="now-playing-epg">
+                <div className="now-playing-epg-text tabular-nums">
+                  <span>Now: {liveEpg.current.title}</span>
+                  <span>
+                    {" · "}
+                    {formatShortClock(liveEpg.current.start)}–
+                    {formatShortClock(liveEpg.current.stop)}
+                  </span>
+                </div>
+                <div className="now-playing-epg-bar">
+                  <div
+                    className="now-playing-epg-fill"
+                    style={{
+                      width: `${Math.max(
+                        0,
+                        Math.min(
+                          100,
+                          ((Date.now() - liveEpg.current.start) /
+                            Math.max(
+                              1,
+                              liveEpg.current.stop - liveEpg.current.start
+                            )) *
+                            100
+                        )
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
         <div className="now-playing-actions">
+          <button
+            className="toolbar-btn"
+            onClick={handleOpenQuickSearch}
+            title="Quick jump to channel (G)"
+            aria-label="Quick jump to channel"
+          >
+            <Search size={14} />
+            <span>Jump</span>
+          </button>
           <button
             className={`toolbar-btn ${autoSkip ? "active" : ""}`}
             onClick={handleToggleAutoSkip}
@@ -1047,6 +1212,8 @@ const VideoPlayer = ({
         onMouseEnter={bumpControlsVisibility}
         onMouseDown={bumpControlsVisibility}
         onTouchStart={bumpControlsVisibility}
+        onTouchEnd={handleStageTouchEnd}
+        onDoubleClick={handleStageDoubleClick}
         onMouseLeave={() => {
           if (!isFullscreen && state.isPlaying && !state.hasError) {
             setControlsVisible(false);
@@ -1055,7 +1222,9 @@ const VideoPlayer = ({
       >
         {!hasError && (
           <ReactPlayer
-            key={`${channel?.id || channel?.url}-${retryCount}`}
+            key={`${channel?.id || channel?.url}-${retryCount}-${
+              effectiveUsePublicProxy ? "proxy" : "direct"
+            }`}
             ref={videoRef}
             url={getProxiedUrl(channel?.url)}
             playing={state.isPlaying}
@@ -1102,6 +1271,30 @@ const VideoPlayer = ({
               },
             }}
           />
+        )}
+
+        {/* Radio / Audio-Only Stream Stage */}
+        {!hasError && !isLoading && isAudioOnlyChannel(channel) && (
+          <div className="audio-stage-overlay">
+            <div className="audio-stage-logo">
+              {channel.logo && !logoFailed ? (
+                <img
+                  src={channel.logo}
+                  alt={channel.title}
+                  referrerPolicy="no-referrer"
+                  onError={() => setLogoFailed(true)}
+                />
+              ) : (
+                <Radio size={34} />
+              )}
+            </div>
+            <h2 className="audio-stage-title">{channel.title}</h2>
+            <p className="audio-stage-subtitle">
+              {metaParts.length > 0
+                ? `${metaParts.join(" · ")} · Live Audio`
+                : "Live Audio Stream"}
+            </p>
+          </div>
         )}
 
         {/* Loading Overlay */}
@@ -1174,11 +1367,35 @@ const VideoPlayer = ({
                     if (onNextChannel) onNextChannel();
                     else if (onTimeout) onTimeout();
                   }}
-                  title="Hide this channel for the current session"
+                  title="Hide this channel (restore anytime from sidebar)"
                 >
                   <EyeOff size={15} />
                   <span>Hide Channel</span>
                 </button>
+                {isStaticDeployment &&
+                  !proxyEnabled &&
+                  canPlayDirectWithoutProxy(channel?.url) && (
+                    <button
+                      className="btn-secondary"
+                      onClick={() => {
+                        setUsePublicProxy((prev) => !prev);
+                        setErrorCountdown(5);
+                        dispatch({ type: "RETRY" });
+                      }}
+                      title={
+                        effectiveUsePublicProxy
+                          ? "Retry loading the stream directly without the public relay"
+                          : "Retry loading the stream through the public CORS relay"
+                      }
+                    >
+                      <RefreshCw size={15} />
+                      <span>
+                        {effectiveUsePublicProxy
+                          ? "Try Direct Stream"
+                          : "Retry via Public Relay"}
+                      </span>
+                    </button>
+                  )}
                 {!proxyEnabled &&
                   errorDetails?.type === "MIXED_CONTENT" &&
                   !httpsOnly && (

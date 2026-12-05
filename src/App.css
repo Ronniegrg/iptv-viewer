@@ -288,6 +288,12 @@
   gap: 4px;
   padding: 10px 20px 0;
   border-bottom: 1px solid var(--color-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.modal-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .modal-tab {
@@ -300,6 +306,8 @@
   color: var(--color-text-secondary);
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .modal-tab:hover {
@@ -417,6 +425,49 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.playlist-name-input {
+  width: 100%;
+  padding: 8px 12px;
+}
+
+.saved-backup-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.backup-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border);
+}
+
+.backup-section h3 {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.backup-import-label {
+  cursor: pointer;
+}
+
+.backup-notice {
+  margin: 4px 0 0;
+  font-size: 0.8125rem;
+  color: var(--color-success);
 }
 
 .file-dropzone {

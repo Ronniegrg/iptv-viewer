@@ -9,6 +9,7 @@ import {
 const CONTINUE_WATCHING_KEY = "iptv_continue_watching";
 const FAVORITES_KEY = "iptv-favorites";
 const HTTPS_ONLY_KEY = "iptv-https-only";
+const HIDDEN_CHANNELS_KEY = "iptv-hidden-channels";
 
 function loadJsonArray(key) {
   try {
@@ -21,13 +22,23 @@ function loadJsonArray(key) {
   }
 }
 
+function saveHiddenIds(set) {
+  try {
+    localStorage.setItem(HIDDEN_CHANNELS_KEY, JSON.stringify(Array.from(set)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export const WatchStateProvider = ({ children }) => {
   const [continueWatching, setContinueWatching] = useState(() =>
     loadJsonArray(CONTINUE_WATCHING_KEY)
   );
   const [favorites, setFavorites] = useState(() => loadJsonArray(FAVORITES_KEY));
   const [deadChannelIds, setDeadChannelIds] = useState(() => new Set());
-  const [hiddenChannelIds, setHiddenChannelIds] = useState(() => new Set());
+  const [hiddenChannelIds, setHiddenChannelIds] = useState(
+    () => new Set(loadJsonArray(HIDDEN_CHANNELS_KEY))
+  );
   const [apiBaseUrl, setApiBaseUrl] = useState(() => getApiBaseUrl());
   const [httpsOnly, setHttpsOnlyState] = useState(() => {
     try {
@@ -128,6 +139,16 @@ export const WatchStateProvider = ({ children }) => {
     });
   }, []);
 
+  const replaceFavorites = useCallback((ids) => {
+    const clean = Array.isArray(ids) ? Array.from(new Set(ids)) : [];
+    setFavorites(clean);
+    try {
+      localStorage.setItem(FAVORITES_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
   const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
 
   const markChannelDead = useCallback((channelId) => {
@@ -155,12 +176,32 @@ export const WatchStateProvider = ({ children }) => {
     setHiddenChannelIds((prev) => {
       const next = new Set(prev);
       next.add(channelId);
+      saveHiddenIds(next);
       return next;
     });
   }, []);
 
+  const unhideChannel = useCallback((channelId) => {
+    if (!channelId) return;
+    setHiddenChannelIds((prev) => {
+      if (!prev.has(channelId)) return prev;
+      const next = new Set(prev);
+      next.delete(channelId);
+      saveHiddenIds(next);
+      return next;
+    });
+  }, []);
+
+  const replaceHiddenChannels = useCallback((ids) => {
+    const next = new Set(Array.isArray(ids) ? ids : []);
+    setHiddenChannelIds(next);
+    saveHiddenIds(next);
+  }, []);
+
   const resetHiddenChannels = useCallback(() => {
-    setHiddenChannelIds(new Set());
+    const empty = new Set();
+    setHiddenChannelIds(empty);
+    saveHiddenIds(empty);
     setDeadChannelIds(new Set());
   }, []);
 
@@ -174,11 +215,14 @@ export const WatchStateProvider = ({ children }) => {
       favorites,
       favoriteSet,
       toggleFavorite,
+      replaceFavorites,
       deadChannelIds,
       markChannelDead,
       markChannelAlive,
       hiddenChannelIds,
       hideChannel,
+      unhideChannel,
+      replaceHiddenChannels,
       resetHiddenChannels,
       apiBaseUrl,
       updateApiBaseUrl,
@@ -195,11 +239,14 @@ export const WatchStateProvider = ({ children }) => {
       favorites,
       favoriteSet,
       toggleFavorite,
+      replaceFavorites,
       deadChannelIds,
       markChannelDead,
       markChannelAlive,
       hiddenChannelIds,
       hideChannel,
+      unhideChannel,
+      replaceHiddenChannels,
       resetHiddenChannels,
       apiBaseUrl,
       updateApiBaseUrl,

@@ -30,6 +30,8 @@ import {
   Trash2,
   Copy,
   Check,
+  Download,
+  Bookmark,
 } from "lucide-react";
 import "./App.css";
 
@@ -85,6 +87,9 @@ const CURATED_PLAYLISTS = [
 ];
 
 const ACTIVE_PLAYLIST_KEY = "iptv-active-playlist";
+const LAST_CHANNEL_KEY = "iptv-last-channel";
+const SAVED_PLAYLISTS_KEY = "iptv-saved-playlists";
+const MAX_LOCAL_PLAYLIST_CHARS = 1500000;
 
 function safeParseUrl(url) {
   try {
@@ -99,7 +104,13 @@ function getSavedActivePlaylist() {
     const raw = localStorage.getItem(ACTIVE_PLAYLIST_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.url === "string" && parsed.url.trim()) {
+    if (
+      parsed &&
+      ((typeof parsed.url === "string" && parsed.url.trim()) ||
+        (parsed.type === "local" &&
+          typeof parsed.rawText === "string" &&
+          parsed.rawText.trim()))
+    ) {
       return parsed;
     }
   } catch {
@@ -108,9 +119,51 @@ function getSavedActivePlaylist() {
   return null;
 }
 
+function getSavedLastChannel() {
+  try {
+    const raw = localStorage.getItem(LAST_CHANNEL_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && (parsed.channelId || parsed.channelUrl)) {
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function loadSavedPlaylists() {
+  try {
+    const raw = localStorage.getItem(SAVED_PLAYLISTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedPlaylists(list) {
+  try {
+    localStorage.setItem(SAVED_PLAYLISTS_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
 function AppContent() {
-  const { deadChannelIds, hiddenChannelIds, proxyEnabled, httpsOnly } =
-    useWatchState();
+  const {
+    deadChannelIds,
+    hiddenChannelIds,
+    proxyEnabled,
+    httpsOnly,
+    favorites,
+    replaceFavorites,
+    replaceHiddenChannels,
+    apiBaseUrl,
+    updateApiBaseUrl,
+  } = useWatchState();
 
   const [channels, setChannels] = useState([]);
   const [epgUrl, setEpgUrl] = useState("");
@@ -130,10 +183,15 @@ function AppContent() {
   });
 
   const [showPlaylistModal, setShowPlaylistModal] = useState(false);
-  const [playlistTab, setPlaylistTab] = useState("presets"); // 'presets' | 'url' | 'file'
+  const [playlistTab, setPlaylistTab] = useState("presets"); // 'presets' | 'url' | 'file' | 'saved'
   const [customUrl, setCustomUrl] = useState("");
   const [pastedM3U, setPastedM3U] = useState("");
+  const [customPlaylistName, setCustomPlaylistName] = useState("");
   const [uploadError, setUploadError] = useState("");
+  const [backupNotice, setBackupNotice] = useState("");
+  const [savedPlaylists, setSavedPlaylists] = useState(() =>
+    loadSavedPlaylists()
+  );
   const [playlistHistory, setPlaylistHistory] = useState(() => {
     try {
       const stored = localStorage.getItem("iptv-playlist-history");
@@ -153,6 +211,23 @@ function AppContent() {
     const stored = localStorage.getItem("iptv-custom-url");
     if (stored) setCustomUrl(stored);
   }, []);
+
+  useEffect(() => {
+    if (selectedChannel) {
+      try {
+        localStorage.setItem(
+          LAST_CHANNEL_KEY,
+          JSON.stringify({
+            channelId: selectedChannel.id,
+            channelUrl: selectedChannel.url,
+            playlistName: activePlaylistName,
+          })
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, [selectedChannel, activePlaylistName]);
 
   useEffect(() => {
     localStorage.setItem(
@@ -208,8 +283,23 @@ function AppContent() {
     );
   }, [proxyEnabled]);
 
+  const savePlaylistEntry = useCallback((entry) => {
+    setSavedPlaylists((prev) => {
+      const filtered = prev.filter(
+        (item) =>
+          !(
+            (entry.url && item.url === entry.url) ||
+            (item.type === "local" && item.name === entry.name)
+          )
+      );
+      const next = [entry, ...filtered].slice(0, 12);
+      persistSavedPlaylists(next);
+      return next;
+    });
+  }, []);
+
   const applyLoadedPlaylist = useCallback(
-    (rawText, label, sourceUrl) => {
+    (rawText, label, sourceUrl, options = {}) => {
       const parsedChannels = parseM3U(rawText);
       if (!parsedChannels.length) {
         throw new Error("No valid channels were found in this playlist.");
@@ -218,28 +308,80 @@ function AppContent() {
       const detectedEpg = extractPlaylistEpgUrl(rawText);
       setEpgUrl(detectedEpg);
       setChannels(parsedChannels);
-      setSelectedChannel(parsedChannels[0]);
+
+      let initialChannel = parsedChannels[0];
+      if (options.restoreLastChannel) {
+        const last = getSavedLastChannel();
+        if (last) {
+          const found = parsedChannels.find(
+            (ch) =>
+              ch.id === last.channelId ||
+              (last.channelUrl && ch.url === last.channelUrl)
+          );
+          if (found) {
+            initialChannel = found;
+          }
+        }
+      }
+      setSelectedChannel(initialChannel);
       setActivePlaylistName(label);
 
       if (sourceUrl) {
         const isPreset = CURATED_PLAYLISTS.some((p) => p.url === sourceUrl);
-        localStorage.setItem(
-          ACTIVE_PLAYLIST_KEY,
-          JSON.stringify({
-            type: isPreset ? "preset" : "url",
-            url: sourceUrl,
+        try {
+          localStorage.setItem(
+            ACTIVE_PLAYLIST_KEY,
+            JSON.stringify({
+              type: isPreset ? "preset" : "url",
+              url: sourceUrl,
+              name: label,
+            })
+          );
+        } catch {
+          // Ignore storage error
+        }
+        if (!isPreset && options.saveToLibrary !== false) {
+          savePlaylistEntry({
+            id: `url-${Date.now()}`,
+            type: "url",
             name: label,
-          })
-        );
+            url: sourceUrl,
+            channelCount: parsedChannels.length,
+            savedAt: Date.now(),
+          });
+        }
+      } else if (rawText.length <= MAX_LOCAL_PLAYLIST_CHARS) {
+        try {
+          localStorage.setItem(
+            ACTIVE_PLAYLIST_KEY,
+            JSON.stringify({
+              type: "local",
+              name: label,
+              rawText,
+            })
+          );
+        } catch {
+          // Ignore storage quota error
+        }
+        if (options.saveToLibrary !== false) {
+          savePlaylistEntry({
+            id: `local-${Date.now()}`,
+            type: "local",
+            name: label,
+            rawText,
+            channelCount: parsedChannels.length,
+            savedAt: Date.now(),
+          });
+        }
       }
 
       setShowPlaylistModal(false);
     },
-    []
+    [savePlaylistEntry]
   );
 
   const loadPlaylistUrl = useCallback(
-    async (url, label) => {
+    async (url, label, options = {}) => {
       try {
         setIsLoading(true);
         setError(null);
@@ -248,7 +390,7 @@ function AppContent() {
         const rawText = await fetchPlaylistTextWithFallback(url);
         const parsed = safeParseUrl(url);
         const resolvedName = label || (parsed ? parsed.hostname : "Custom Playlist");
-        applyLoadedPlaylist(rawText, resolvedName, url);
+        applyLoadedPlaylist(rawText, resolvedName, url, options);
       } catch (err) {
         const errorInfo = getErrorDetails(err);
         setError(errorInfo.message);
@@ -263,11 +405,31 @@ function AppContent() {
   useEffect(() => {
     const saved = getSavedActivePlaylist();
     if (saved) {
-      loadPlaylistUrl(saved.url, saved.name);
-    } else {
-      loadPlaylistUrl(CURATED_PLAYLISTS[0].url, CURATED_PLAYLISTS[0].name);
+      if (saved.type === "local" && saved.rawText) {
+        try {
+          applyLoadedPlaylist(saved.rawText, saved.name || "Saved Playlist", null, {
+            restoreLastChannel: true,
+            saveToLibrary: false,
+          });
+          setIsLoading(false);
+          return;
+        } catch {
+          // Fall back to default playlist if saved local playlist is corrupted
+        }
+      }
+      if (saved.url) {
+        loadPlaylistUrl(saved.url, saved.name, {
+          restoreLastChannel: true,
+          saveToLibrary: false,
+        });
+        return;
+      }
     }
-  }, [loadPlaylistUrl]);
+    loadPlaylistUrl(CURATED_PLAYLISTS[0].url, CURATED_PLAYLISTS[0].name, {
+      restoreLastChannel: true,
+      saveToLibrary: false,
+    });
+  }, [loadPlaylistUrl, applyLoadedPlaylist]);
 
   const handleChannelSelect = useCallback((channel) => {
     setSelectedChannel(channel);
@@ -415,11 +577,10 @@ function AppContent() {
     try {
       setIsLoading(true);
       const text = await file.text();
-      applyLoadedPlaylist(
-        text,
-        file.name.replace(/\.(m3u8?|txt)$/i, ""),
-        null
-      );
+      const label =
+        customPlaylistName.trim() || file.name.replace(/\.(m3u8?|txt)$/i, "");
+      applyLoadedPlaylist(text, label, null);
+      setCustomPlaylistName("");
     } catch (err) {
       setUploadError("Failed to parse file: " + (err.message || err));
     } finally {
@@ -431,12 +592,72 @@ function AppContent() {
     e.preventDefault();
     setUploadError("");
     try {
-      applyLoadedPlaylist(pastedM3U, "Pasted Playlist", null);
+      const label = customPlaylistName.trim() || "Pasted Playlist";
+      applyLoadedPlaylist(pastedM3U, label, null);
       setPastedM3U("");
+      setCustomPlaylistName("");
     } catch (err) {
       setUploadError(
         err.message || "No valid #EXTINF channel entries found in pasted text."
       );
+    }
+  };
+
+  const handleExportBackup = () => {
+    setBackupNotice("");
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      favorites,
+      hiddenChannelIds: Array.from(hiddenChannelIds),
+      playlistHistory,
+      savedPlaylists,
+      apiBaseUrl,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "signaltv-backup.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setBackupNotice("Backup exported to signaltv-backup.json.");
+  };
+
+  const handleImportBackup = async (e) => {
+    setBackupNotice("");
+    setUploadError("");
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed.favorites)) {
+        replaceFavorites(parsed.favorites);
+      }
+      if (Array.isArray(parsed.hiddenChannelIds)) {
+        replaceHiddenChannels(parsed.hiddenChannelIds);
+      }
+      if (Array.isArray(parsed.playlistHistory)) {
+        setPlaylistHistory(parsed.playlistHistory.slice(0, 10));
+      }
+      if (Array.isArray(parsed.savedPlaylists)) {
+        const cleaned = parsed.savedPlaylists.slice(0, 12);
+        setSavedPlaylists(cleaned);
+        persistSavedPlaylists(cleaned);
+      }
+      if (typeof parsed.apiBaseUrl === "string") {
+        updateApiBaseUrl(parsed.apiBaseUrl);
+      }
+      setBackupNotice("Backup restored successfully.");
+    } catch {
+      setUploadError("Invalid backup JSON file.");
+    } finally {
+      e.target.value = "";
     }
   };
 
@@ -695,7 +916,11 @@ function AppContent() {
                   className={`modal-tab ${
                     playlistTab === "presets" ? "active" : ""
                   }`}
-                  onClick={() => setPlaylistTab("presets")}
+                  onClick={() => {
+                    setPlaylistTab("presets");
+                    setUploadError("");
+                    setBackupNotice("");
+                  }}
                 >
                   Curated Presets
                 </button>
@@ -705,7 +930,11 @@ function AppContent() {
                   className={`modal-tab ${
                     playlistTab === "url" ? "active" : ""
                   }`}
-                  onClick={() => setPlaylistTab("url")}
+                  onClick={() => {
+                    setPlaylistTab("url");
+                    setUploadError("");
+                    setBackupNotice("");
+                  }}
                 >
                   <Link size={14} />
                   <span>From URL</span>
@@ -716,10 +945,29 @@ function AppContent() {
                   className={`modal-tab ${
                     playlistTab === "file" ? "active" : ""
                   }`}
-                  onClick={() => setPlaylistTab("file")}
+                  onClick={() => {
+                    setPlaylistTab("file");
+                    setUploadError("");
+                    setBackupNotice("");
+                  }}
                 >
                   <FileText size={14} />
                   <span>File / Paste</span>
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={playlistTab === "saved"}
+                  className={`modal-tab ${
+                    playlistTab === "saved" ? "active" : ""
+                  }`}
+                  onClick={() => {
+                    setPlaylistTab("saved");
+                    setUploadError("");
+                    setBackupNotice("");
+                  }}
+                >
+                  <Bookmark size={14} />
+                  <span>Saved &amp; Backup</span>
                 </button>
               </div>
 
@@ -798,6 +1046,13 @@ function AppContent() {
 
                 {playlistTab === "file" && (
                   <div className="playlist-file-panel">
+                    <input
+                      type="text"
+                      className="playlist-name-input"
+                      placeholder="Optional playlist name (e.g. Sports Backup)"
+                      value={customPlaylistName}
+                      onChange={(e) => setCustomPlaylistName(e.target.value)}
+                    />
                     <label className="file-dropzone">
                       <Upload size={20} />
                       <span>Choose an .m3u, .m3u8, or .txt playlist file</span>
@@ -826,6 +1081,97 @@ function AppContent() {
                         Parse & Load Channels
                       </button>
                     </form>
+                  </div>
+                )}
+
+                {playlistTab === "saved" && (
+                  <div className="saved-backup-panel">
+                    <div className="saved-urls">
+                      <h3>Saved Custom Playlists</h3>
+                      {savedPlaylists.length === 0 ? (
+                        <p className="epg-muted">
+                          Custom URLs, uploaded files, and pasted playlists you load are saved here automatically.
+                        </p>
+                      ) : (
+                        <ul>
+                          {savedPlaylists.map((item) => (
+                            <li key={item.id}>
+                              <span title={item.url || item.name}>
+                                {item.name} ·{" "}
+                                {item.channelCount?.toLocaleString() || 0} ch
+                              </span>
+                              <div className="saved-url-actions">
+                                <button
+                                  className="btn-secondary btn-sm"
+                                  onClick={() => {
+                                    if (item.type === "url" && item.url) {
+                                      loadPlaylistUrl(item.url, item.name, {
+                                        saveToLibrary: false,
+                                      });
+                                    } else if (item.rawText) {
+                                      applyLoadedPlaylist(
+                                        item.rawText,
+                                        item.name,
+                                        null,
+                                        { saveToLibrary: false }
+                                      );
+                                    }
+                                  }}
+                                >
+                                  Load
+                                </button>
+                                <button
+                                  className="icon-btn"
+                                  title="Delete saved playlist"
+                                  aria-label={`Delete ${item.name}`}
+                                  onClick={() =>
+                                    setSavedPlaylists((prev) => {
+                                      const next = prev.filter(
+                                        (p) => p.id !== item.id
+                                      );
+                                      persistSavedPlaylists(next);
+                                      return next;
+                                    })
+                                  }
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    <div className="backup-section">
+                      <h3>Settings &amp; Favorites Backup</h3>
+                      <p className="epg-muted">
+                        Export or restore your favorites ({favorites.length}), hidden channels ({hiddenChannelIds.size}), saved playlists, and proxy URL.
+                      </p>
+                      <div className="backup-actions">
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={handleExportBackup}
+                        >
+                          <Download size={14} />
+                          <span>Export JSON Backup</span>
+                        </button>
+                        <label className="btn-secondary btn-sm backup-import-label">
+                          <Upload size={14} />
+                          <span>Import JSON Backup</span>
+                          <input
+                            type="file"
+                            accept=".json,application/json"
+                            onChange={handleImportBackup}
+                            hidden
+                          />
+                        </label>
+                      </div>
+                      {backupNotice && (
+                        <p className="backup-notice">{backupNotice}</p>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -886,8 +1232,12 @@ function AppContent() {
                     <kbd>M</kbd>
                   </div>
                   <div className="shortcut-row">
-                    <span>Fullscreen</span>
+                    <span>Fullscreen (or Double-Click Stage)</span>
                     <kbd>F</kbd>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>Quick Channel Jump</span>
+                    <kbd>G</kbd>
                   </div>
                   <div className="shortcut-row">
                     <span>Focus Channel Search</span>

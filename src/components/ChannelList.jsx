@@ -438,12 +438,13 @@ const ChannelList = ({
             )}
             {hiddenChannelIds.size > 0 && (
               <button
-                className="icon-btn"
+                className="https-filter-btn tabular-nums"
                 onClick={resetHiddenChannels}
                 title={`Restore ${hiddenChannelIds.size} hidden channel(s)`}
-                aria-label="Restore hidden channels"
+                aria-label={`Restore ${hiddenChannelIds.size} hidden channels`}
               >
-                <RotateCcw size={14} />
+                <RotateCcw size={12} />
+                <span>{hiddenChannelIds.size}</span>
               </button>
             )}
             <button

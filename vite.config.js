@@ -11,4 +11,27 @@ export default defineConfig({
     port: 3000,
     allowedHosts: true,
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (/[/\\]node_modules[/\\](react|react-dom|scheduler)[/\\]/.test(id)) {
+            return "react-vendor";
+          }
+          if (/[/\\]node_modules[/\\]react-player[/\\]/.test(id)) {
+            return "player-vendor";
+          }
+          if (
+            /[/\\]node_modules[/\\](fuse\.js|react-window|axios)[/\\]/.test(id)
+          ) {
+            return "search-vendor";
+          }
+          if (/[/\\]node_modules[/\\]lucide-react[/\\]/.test(id)) {
+            return "icons-vendor";
+          }
+        },
+      },
+    },
+  },
 });
