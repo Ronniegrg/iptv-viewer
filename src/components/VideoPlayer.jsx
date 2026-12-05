@@ -858,14 +858,7 @@ const VideoPlayer = ({
         return buildApiUrl(`/api/stream-proxy?url=${encodeURIComponent(trimmed)}`);
       }
       if (isStaticDeployment) {
-        const isHls =
-          /\.m3u8(\?|#|$)/i.test(trimmed) ||
-          (!/\.(mpd|mp4|webm|ogg|mp3|aac|wav|m4a|flv)(\?|#|$)/i.test(
-            trimmed
-          ));
-        if (!isHls) {
-          return buildPublicProxyUrl(trimmed);
-        }
+        return buildPublicProxyUrl(trimmed);
       }
       if (isHttpsPage()) {
         const upgraded = upgradeHttpToHttpsIfEligible(trimmed);
@@ -1083,21 +1076,6 @@ const VideoPlayer = ({
                   manifestLoadingMaxRetry: 3,
                   fragLoadingTimeOut: 20000,
                   fragLoadingMaxRetry: 3,
-                  ...(!proxyEnabled && isStaticDeployment
-                    ? {
-                        xhrSetup: (xhr, url) => {
-                          try {
-                            xhr.open(
-                              "GET",
-                              buildPublicProxyUrl(url),
-                              true
-                            );
-                          } catch {
-                            // HLS.js will retain the original request if the proxy URL cannot be opened.
-                          }
-                        },
-                      }
-                    : {}),
                 },
               },
             }}

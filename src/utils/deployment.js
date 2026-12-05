@@ -8,7 +8,7 @@ export const envApiBaseUrl = (import.meta.env.VITE_API_BASE_URL || "")
   .replace(/\/+$/, "");
 
 export const publicCorsProxyUrl =
-  "https://api.allorigins.win/raw?url=";
+  "https://streamrelay.sapis.workers.dev/proxy?url=";
 
 export function isHttpsPage() {
   return (
