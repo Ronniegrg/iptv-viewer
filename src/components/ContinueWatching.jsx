@@ -1,149 +1,111 @@
-import React, { useState } from "react";
+import { useState } from "react";
+import { X, Tv, History } from "lucide-react";
 import { useContinueWatching } from "../hooks/useContinueWatching";
 import "./ContinueWatching.css";
 
-const getChannelLogo = (channelId, channels) => {
-  // Try to find the channel in the list and return its logo if available
-  if (!channels) return null;
-  const found = channels.find((ch) => ch.id === channelId);
-  return found?.logo || null;
-};
-
-const getChannelObject = (channelId, channels) => {
-  if (!channels) return null;
-  return channels.find((ch) => ch.id === channelId) || null;
-};
-
-const ChannelHoverCard = ({ channel, lastWatched, logo }) => {
-  if (!channel) return null;
-  return (
-    <div className="cw-hover-card">
-      <div className="cw-hover-header">
-        {logo ? (
-          <img className="cw-hover-logo" src={logo} alt={channel.name} />
-        ) : (
-          <div
-            className="cw-hover-logo"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontSize: "1.5rem",
-              color: "#888",
-            }}
-          >
-            📺
-          </div>
-        )}
-        <div>
-          <div className="cw-hover-title">{channel.name || channel.title}</div>
-          {channel.group && (
-            <div className="cw-hover-group">{channel.group}</div>
-          )}
-        </div>
-      </div>
-      {channel.description && (
-        <div className="cw-hover-desc">{channel.description}</div>
-      )}
-      <div className="cw-hover-meta" style={{ marginBottom: 6 }}>
-        {channel.country && (
-          <span className="channel-country badge" style={{ marginRight: 6 }}>
-            🌍 {channel.country}
-          </span>
-        )}
-        {channel.language && (
-          <span className="channel-language badge" style={{ marginRight: 6 }}>
-            🗣️ {channel.language}
-          </span>
-        )}
-        {channel.radio && <span className="channel-type badge">📻 Radio</span>}
-      </div>
-      <div className="cw-hover-date">
-        Last watched: {new Date(lastWatched).toLocaleString()}
-      </div>
-    </div>
-  );
-};
-
-const ContinueWatching = ({ onChannelSelect, channels }) => {
-  const { continueWatching, removeFromContinueWatching } =
-    useContinueWatching();
-  const [hoveredId, setHoveredId] = useState(null);
+const ContinueWatching = ({ onChannelSelect, selectedChannel, channels }) => {
+  const {
+    continueWatching,
+    removeFromContinueWatching,
+    clearContinueWatching,
+  } = useContinueWatching();
+  const [failedLogos, setFailedLogos] = useState({});
 
   if (continueWatching.length === 0) {
     return null;
   }
 
   return (
-    <div className="continue-watching-section">
-      <h2>Continue Watching</h2>
+    <section
+      className="continue-watching-section"
+      aria-label="Recently watched channels"
+    >
+      <div className="cw-header">
+        <div className="cw-heading">
+          <History size={14} aria-hidden="true" />
+          <h2>Recently Watched</h2>
+          <span className="cw-count tabular-nums">{continueWatching.length}</span>
+        </div>
+        {clearContinueWatching && (
+          <button
+            className="cw-clear-btn"
+            onClick={clearContinueWatching}
+            title="Clear watch history"
+          >
+            Clear
+          </button>
+        )}
+      </div>
+
       <div className="continue-watching-list">
         {continueWatching.map((item) => {
-          // Prefer the full channel object if available (from channelData), fallback to lookup
-          const channelObj =
-            item.channelData || getChannelObject(item.channelId, channels);
-          const logo = getChannelLogo(item.channelId, channels);
+          const matchedChannel = channels?.find(
+            (ch) =>
+              ch.id === item.channelId ||
+              (item.channelUrl && ch.url === item.channelUrl)
+          );
+          const channelObj = item.channelData || matchedChannel;
+          const logo = channelObj?.logo || matchedChannel?.logo;
+          const isCurrent = selectedChannel?.id === item.channelId;
+          const showLogo = logo && !failedLogos[item.channelId];
+
           return (
             <div
               key={item.channelId}
-              className="continue-watching-item"
+              className={`continue-watching-item ${isCurrent ? "active" : ""}`}
               title={item.channelName}
+              role="button"
+              tabIndex={0}
               onClick={() => channelObj && onChannelSelect(channelObj)}
-              onMouseEnter={() => setHoveredId(item.channelId)}
-              onMouseLeave={() => setHoveredId(null)}
-              style={{ position: "relative" }}
+              onKeyDown={(e) => {
+                if ((e.key === "Enter" || e.key === " ") && channelObj) {
+                  e.preventDefault();
+                  onChannelSelect(channelObj);
+                }
+              }}
             >
-              {hoveredId === item.channelId && (
-                <ChannelHoverCard
-                  channel={channelObj}
-                  lastWatched={item.timestamp}
-                  logo={logo}
-                />
-              )}
-              <div className="channel-info">
-                {logo ? (
+              <div className="cw-item-logo">
+                {showLogo ? (
                   <img
-                    className="channel-logo"
                     src={logo}
                     alt={item.channelName}
                     loading="lazy"
+                    referrerPolicy="no-referrer"
+                    onError={() =>
+                      setFailedLogos((prev) => ({
+                        ...prev,
+                        [item.channelId]: true,
+                      }))
+                    }
                   />
                 ) : (
-                  <div
-                    className="channel-logo"
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontSize: "1.2rem",
-                      color: "#888",
-                    }}
-                  >
-                    📺
-                  </div>
+                  <Tv size={16} aria-hidden="true" />
                 )}
-                <div>
-                  <div className="channel-name">{item.channelName}</div>
-                  <div className="last-watched">
-                    {new Date(item.timestamp).toLocaleDateString()}
-                  </div>
+              </div>
+
+              <div className="cw-item-text">
+                <div className="cw-item-name">{item.channelName}</div>
+                <div className="cw-item-meta">
+                  {channelObj?.group || "Live"}
                 </div>
               </div>
+
               <button
-                className="remove-button"
+                className="cw-remove-btn"
                 onClick={(e) => {
                   e.stopPropagation();
                   removeFromContinueWatching(item.channelId);
                 }}
-                title="Remove from continue watching"
+                title="Remove from history"
+                aria-label={`Remove ${item.channelName} from history`}
               >
-                ×
+                <X size={13} />
               </button>
             </div>
           );
         })}
       </div>
-    </div>
+    </section>
   );
 };
 

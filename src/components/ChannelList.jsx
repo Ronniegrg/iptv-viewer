@@ -1,12 +1,27 @@
-import { useState, useMemo, useEffect, useRef } from "react";
-import { searchChannels, groupChannelsByCategory } from "../utils/m3uParser";
-import "./ChannelList.css";
-import { FixedSizeList as List } from "react-window";
+import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { FixedSizeList as List, FixedSizeGrid as Grid } from "react-window";
+import {
+  Search,
+  X,
+  List as ListIcon,
+  LayoutGrid,
+  Shuffle,
+  Tv,
+  RotateCcw,
+} from "lucide-react";
+import {
+  createChannelSearcher,
+  searchChannels,
+  groupChannelsByCategory,
+} from "../utils/m3uParser";
+import { useWatchState } from "../hooks/useWatchState";
 import ChannelItem from "./ChannelItem";
 import ChannelInfoModal from "./ChannelInfoModal";
+import "./ChannelList.css";
 
 const ChannelList = ({
   channels,
+  epgUrl,
   selectedChannel,
   onChannelSelect,
   onClose,
@@ -14,80 +29,139 @@ const ChannelList = ({
   initialHighlightedChannelId,
   externalSearchInputRef,
 }) => {
+  const {
+    favoriteSet,
+    toggleFavorite,
+    continueWatching,
+    deadChannelIds,
+    hiddenChannelIds,
+    resetHiddenChannels,
+  } = useWatchState();
+
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
-  const [viewMode, setViewMode] = useState("list"); // 'list' or 'grid'
-  const [favorites, setFavorites] = useState([]);
-  const [showFavorites, setShowFavorites] = useState(false);
-  const [recentlyWatched, setRecentlyWatched] = useState([]);
-  const [showRecentlyWatched, setShowRecentlyWatched] = useState(false);
+  const [selectedCountry, setSelectedCountry] = useState("all");
+  const [viewMode, setViewMode] = useState("list");
+  const [activeTab, setActiveTab] = useState("all"); // 'all' | 'favorites' | 'recent'
   const [modalChannel, setModalChannel] = useState(null);
   const [sortOption, setSortOption] = useState("default");
-  const [epgData, setEpgData] = useState(null);
-  const epgCache = useRef({});
+
+  const [epgResult, setEpgResult] = useState({
+    current: null,
+    next: null,
+    upcoming: [],
+  });
   const [epgLoading, setEpgLoading] = useState(false);
   const [epgError, setEpgError] = useState("");
+
   const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [containerSize, setContainerSize] = useState({
+    width: 340,
+    height: 520,
+  });
+
   const searchInputRef = useRef(null);
-  const listRef = useRef(null); // Ref for react-window List
+  const listRef = useRef(null);
+  const gridRef = useRef(null);
+  const containerRef = useRef(null);
 
-  // Load favorites from localStorage on mount
+  // Measure virtualized list/grid container dynamically
   useEffect(() => {
-    const stored = localStorage.getItem("iptv-favorites");
-    if (stored) setFavorites(JSON.parse(stored));
-  }, []);
+    const el = containerRef.current;
+    if (!el) return;
 
-  // Save favorites to localStorage when changed
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 80 && rect.height > 100) {
+        setContainerSize({
+          width: Math.floor(rect.width),
+          height: Math.floor(rect.height),
+        });
+      }
+    };
+
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [viewMode, fullscreenOverlay]);
+
+  // '/' keyboard shortcut focuses the search input
   useEffect(() => {
-    localStorage.setItem("iptv-favorites", JSON.stringify(favorites));
-  }, [favorites]);
+    if (fullscreenOverlay) return;
+    const handleSlashFocus = (e) => {
+      if (
+        e.key === "/" &&
+        !e.shiftKey &&
+        e.target.tagName !== "INPUT" &&
+        e.target.tagName !== "TEXTAREA" &&
+        e.target.tagName !== "SELECT"
+      ) {
+        e.preventDefault();
+        (externalSearchInputRef || searchInputRef).current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleSlashFocus);
+    return () => window.removeEventListener("keydown", handleSlashFocus);
+  }, [fullscreenOverlay, externalSearchInputRef]);
 
-  // Load recently watched from localStorage on mount
-  useEffect(() => {
-    const stored = localStorage.getItem("iptv-recently-watched");
-    if (stored) setRecentlyWatched(JSON.parse(stored));
-  }, []);
+  const visibleChannels = useMemo(
+    () => channels.filter((ch) => !hiddenChannelIds.has(ch.id)),
+    [channels, hiddenChannelIds]
+  );
 
-  // Save recently watched to localStorage when changed
-  useEffect(() => {
-    localStorage.setItem(
-      "iptv-recently-watched",
-      JSON.stringify(recentlyWatched)
-    );
-  }, [recentlyWatched]);
+  const fuseSearcher = useMemo(
+    () => createChannelSearcher(visibleChannels),
+    [visibleChannels]
+  );
 
-  const channelGroups = useMemo(() => {
-    return groupChannelsByCategory(channels);
-  }, [channels]);
+  const channelGroups = useMemo(
+    () => groupChannelsByCategory(visibleChannels),
+    [visibleChannels]
+  );
 
-  const categories = useMemo(() => {
-    return Object.keys(channelGroups).sort();
-  }, [channelGroups]);
+  const categories = useMemo(
+    () => Object.keys(channelGroups).sort(),
+    [channelGroups]
+  );
+
+  const countries = useMemo(() => {
+    const set = new Set();
+    visibleChannels.forEach((ch) => {
+      if (ch.country) set.add(ch.country);
+    });
+    return Array.from(set).sort();
+  }, [visibleChannels]);
 
   const filteredChannels = useMemo(() => {
-    let filtered = searchChannels(channels, searchQuery);
-    // Filter out channels with title 'Undefined' or empty title
+    let filtered = searchChannels(visibleChannels, searchQuery, fuseSearcher);
+
     filtered = filtered.filter(
       (channel) => channel.title && channel.title !== "Undefined"
     );
+
     if (selectedCategory !== "all") {
       filtered = filtered.filter(
         (channel) => channel.group === selectedCategory
       );
     }
-    if (showFavorites) {
-      filtered = filtered.filter((channel) => favorites.includes(channel.id));
-    }
-    if (showRecentlyWatched) {
-      filtered = filtered.filter((channel) =>
-        recentlyWatched.includes(channel.id)
+
+    if (selectedCountry !== "all") {
+      filtered = filtered.filter(
+        (channel) => channel.country === selectedCountry
       );
-      // Sort by recency
-      filtered = recentlyWatched
-        .map((id) => filtered.find((ch) => ch.id === id))
+    }
+
+    if (activeTab === "favorites") {
+      filtered = filtered.filter((channel) => favoriteSet.has(channel.id));
+    } else if (activeTab === "recent") {
+      const byId = new Map(filtered.map((ch) => [ch.id, ch]));
+      const byUrl = new Map(filtered.map((ch) => [ch.url, ch]));
+      filtered = continueWatching
+        .map((item) => byId.get(item.channelId) || byUrl.get(item.channelUrl))
         .filter(Boolean);
     }
-    // Sorting
+
     if (sortOption === "title-az") {
       filtered = [...filtered].sort((a, b) => a.title.localeCompare(b.title));
     } else if (sortOption === "title-za") {
@@ -95,121 +169,95 @@ const ChannelList = ({
     } else if (sortOption === "group") {
       filtered = [...filtered].sort((a, b) => a.group.localeCompare(b.group));
     }
+
     return filtered;
   }, [
-    channels,
+    visibleChannels,
     searchQuery,
+    fuseSearcher,
     selectedCategory,
-    showFavorites,
-    favorites,
-    showRecentlyWatched,
-    recentlyWatched,
+    selectedCountry,
+    activeTab,
+    favoriteSet,
+    continueWatching,
     sortOption,
   ]);
 
-  // Show skeleton loader if channels are loading (channels is empty and not filtered to zero by search)
-  const showSkeleton =
-    channels.length === 0 &&
-    !searchQuery &&
-    !selectedCategory &&
-    !showFavorites &&
-    !showRecentlyWatched;
+  const handleChannelClick = useCallback(
+    (channel) => {
+      onChannelSelect(channel);
+      if (window.innerWidth <= 768 && onClose) {
+        onClose();
+      }
+    },
+    [onChannelSelect, onClose]
+  );
 
-  const handleChannelClick = (channel) => {
-    onChannelSelect(channel);
-    // Update recently watched
-    setRecentlyWatched((prev) => {
-      const filtered = prev.filter((id) => id !== channel.id);
-      return [channel.id, ...filtered].slice(0, 10); // Keep max 10
-    });
-    if (window.innerWidth <= 768) {
-      // Auto-close on mobile after selection
-      onClose();
-    }
-  };
-
-  const toggleFavorite = (id) => {
-    setFavorites((prev) =>
-      prev.includes(id) ? prev.filter((f) => f !== id) : [...prev, id]
+  const handleShuffleChannel = useCallback(() => {
+    if (!filteredChannels.length) return;
+    const healthyPool = filteredChannels.filter(
+      (ch) => ch.id !== selectedChannel?.id && !deadChannelIds.has(ch.id)
     );
-  };
+    const pool = healthyPool.length > 0 ? healthyPool : filteredChannels;
+    const randomChannel = pool[Math.floor(Math.random() * pool.length)];
+    if (randomChannel) {
+      handleChannelClick(randomChannel);
+    }
+  }, [filteredChannels, selectedChannel, deadChannelIds, handleChannelClick]);
 
-  // Fetch EPG when modalChannel changes
+  // Fetch EPG from cached backend endpoint when modalChannel changes
   useEffect(() => {
-    if (!modalChannel || !modalChannel.tvgId) return;
-    setEpgError("");
-    setEpgLoading(true);
-    // Use a public demo EPG XML (RU region, small size for demo)
-    const epgUrl = "https://iptv-org.github.io/epg/guides/ru.xml";
-    if (epgCache.current[epgUrl]) {
-      setEpgData(epgCache.current[epgUrl]);
+    if (!modalChannel) return;
+    if (!modalChannel.tvgId) {
+      setEpgResult({ current: null, next: null, upcoming: [] });
+      setEpgError("");
       setEpgLoading(false);
       return;
     }
-    fetch(epgUrl)
-      .then((res) => res.text())
-      .then((xml) => {
-        // Parse XMLTV (very basic, for demo)
-        const parser = new window.DOMParser();
-        const doc = parser.parseFromString(xml, "text/xml");
-        const progs = Array.from(doc.getElementsByTagName("programme")).map(
-          (p) => ({
-            start: p.getAttribute("start"),
-            stop: p.getAttribute("stop"),
-            channel: p.getAttribute("channel"),
-            title: p.getElementsByTagName("title")[0]?.textContent || "",
-            desc: p.getElementsByTagName("desc")[0]?.textContent || "",
-          })
-        );
-        epgCache.current[epgUrl] = progs;
-        setEpgData(progs);
-        setEpgLoading(false);
+
+    let cancelled = false;
+    setEpgError("");
+    setEpgLoading(true);
+
+    const params = new URLSearchParams({ tvgId: modalChannel.tvgId });
+    if (epgUrl) {
+      params.set("epgUrl", epgUrl);
+    }
+
+    fetch(`/api/epg?${params.toString()}`)
+      .then((res) => {
+        if (!res.ok) throw new Error("EPG request failed");
+        return res.json();
+      })
+      .then((data) => {
+        if (!cancelled) {
+          setEpgResult({
+            current: data.current || null,
+            next: data.next || null,
+            upcoming: Array.isArray(data.upcoming) ? data.upcoming : [],
+          });
+          setEpgLoading(false);
+        }
       })
       .catch(() => {
-        setEpgError("Failed to load EPG");
-        setEpgLoading(false);
+        if (!cancelled) {
+          setEpgError("Program guide unavailable");
+          setEpgLoading(false);
+        }
       });
-  }, [modalChannel]);
 
-  // Find current and next program for the channel
-  let currentProg = null,
-    nextProg = null;
-  if (modalChannel && modalChannel.tvgId && epgData) {
-    const now = new Date();
-    const progs = epgData.filter((p) => p.channel === modalChannel.tvgId);
-    for (let i = 0; i < progs.length; ++i) {
-      const start = parseXmltvDate(progs[i].start);
-      const stop = parseXmltvDate(progs[i].stop);
-      if (now >= start && now < stop) {
-        currentProg = progs[i];
-        nextProg = progs[i + 1] || null;
-        break;
-      }
-      if (now < start) {
-        nextProg = progs[i];
-        break;
-      }
-    }
-  }
-
-  function parseXmltvDate(str) {
-    // Format: YYYYMMDDHHMMSS Z (e.g. 20240603120000 +0300)
-    const y = str.slice(0, 4),
-      m = str.slice(4, 6),
-      d = str.slice(6, 8),
-      h = str.slice(8, 10),
-      min = str.slice(10, 12),
-      s = str.slice(12, 14);
-    return new Date(`${y}-${m}-${d}T${h}:${min}:${s}`);
-  }
+    return () => {
+      cancelled = true;
+    };
+  }, [modalChannel, epgUrl]);
 
   useEffect(() => {
     setHighlightedIndex(0);
   }, [
     searchQuery,
     selectedCategory,
-    showFavorites,
-    showRecentlyWatched,
+    selectedCountry,
+    activeTab,
     sortOption,
   ]);
 
@@ -229,11 +277,9 @@ const ChannelList = ({
     }
   };
 
-  // Add global keydown handler for fullscreen overlay navigation
   useEffect(() => {
     if (!fullscreenOverlay) return;
     function handleGlobalKeyDown(e) {
-      // If search input is focused, let its own handler work
       if (document.activeElement === searchInputRef.current) return;
       if (filteredChannels.length === 0) return;
       if (e.key === "ArrowDown") {
@@ -253,14 +299,12 @@ const ChannelList = ({
     }
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [fullscreenOverlay, filteredChannels, highlightedIndex]);
-
-  // Scroll to highlighted item in fullscreen overlay when it changes
-  useEffect(() => {
-    if (fullscreenOverlay && listRef.current) {
-      listRef.current.scrollToItem(highlightedIndex, "smart");
-    }
-  }, [highlightedIndex, fullscreenOverlay]);
+  }, [
+    fullscreenOverlay,
+    filteredChannels,
+    highlightedIndex,
+    handleChannelClick,
+  ]);
 
   useEffect(() => {
     if (fullscreenOverlay && initialHighlightedChannelId) {
@@ -271,520 +315,206 @@ const ChannelList = ({
     }
   }, [fullscreenOverlay, initialHighlightedChannelId, filteredChannels]);
 
-  // After highlightedIndex changes, scroll to the highlighted item in the virtualized list
+  const columnCount = Math.max(
+    2,
+    Math.floor((containerSize.width - 12) / 162)
+  );
+  const columnWidth = Math.floor((containerSize.width - 12) / columnCount);
+  const rowCount = Math.ceil(filteredChannels.length / columnCount);
+
   useEffect(() => {
     if (viewMode === "list" && listRef.current) {
       listRef.current.scrollToItem(highlightedIndex, "smart");
+    } else if (viewMode === "grid" && gridRef.current) {
+      gridRef.current.scrollToItem({
+        rowIndex: Math.floor(highlightedIndex / columnCount),
+        columnIndex: highlightedIndex % columnCount,
+        align: "smart",
+      });
     }
-  }, [highlightedIndex, viewMode]);
+  }, [highlightedIndex, viewMode, columnCount]);
 
-  // For grid view, add a ref to each item and scroll into view if highlighted
-  const itemRefs = useRef([]);
-  useEffect(() => {
-    if (viewMode === "grid" && itemRefs.current[highlightedIndex]) {
-      itemRefs.current[highlightedIndex].scrollIntoView({ block: "nearest" });
-    }
-  }, [highlightedIndex, viewMode]);
-
-  // Ensure the selected channel is always visible in the filtered list
-  let displayChannels = filteredChannels;
-  let selectedIndex = filteredChannels.findIndex(
-    (ch) => ch.id === selectedChannel?.id
+  const selectedIndex = useMemo(
+    () => filteredChannels.findIndex((ch) => ch.id === selectedChannel?.id),
+    [filteredChannels, selectedChannel]
   );
 
-  // If selectedChannel is not in filteredChannels, prepend it to the display list
-  let selectedChannelMissing =
-    selectedChannel &&
-    selectedIndex === -1 &&
-    channels.find((ch) => ch.id === selectedChannel.id);
-  if (selectedChannelMissing) {
-    displayChannels = [selectedChannel, ...filteredChannels];
-    selectedIndex = 0;
-  }
-
-  // On mount and whenever selectedChannel changes, scroll to the selected channel
   useEffect(() => {
     if (selectedIndex === -1) return;
     if (viewMode === "list" && listRef.current) {
       listRef.current.scrollToItem(selectedIndex, "smart");
-    } else if (viewMode === "grid" && itemRefs.current[selectedIndex]) {
-      itemRefs.current[selectedIndex].scrollIntoView({ block: "nearest" });
+    } else if (viewMode === "grid" && gridRef.current) {
+      gridRef.current.scrollToItem({
+        rowIndex: Math.floor(selectedIndex / columnCount),
+        columnIndex: selectedIndex % columnCount,
+        align: "smart",
+      });
     }
-  }, [selectedChannel, viewMode]);
+  }, [selectedIndex, viewMode, columnCount]);
 
-  return fullscreenOverlay ? (
-    <div className="fullscreen-channel-list-overlay">
-      <div className="fullscreen-channel-list-modal">
-        <button
-          className="fullscreen-channel-list-close"
-          onClick={onClose}
-          title="Close"
-          aria-label="Close channel list overlay"
-        >
-          ✕
-        </button>
-        <h2 className="fullscreen-channel-list-title">
-          📺 Channel List{" "}
-          <span className="count-badge">{displayChannels.length}</span>
-        </h2>
-        <div className="fullscreen-channel-list-content">
-          <div className="channel-list-header fullscreen">
-            <div className="search-container fullscreen">
-              <input
-                type="text"
-                placeholder="Search channels..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="search-input fullscreen"
-                aria-label="Search channels"
-                ref={externalSearchInputRef || searchInputRef}
-                onKeyDown={handleSearchKeyDown}
-              />
-              <div className="search-icon">🔍</div>
-            </div>
-            <div className="filter-controls fullscreen">
-              <button
-                className={`category-filter${showFavorites ? " active" : ""}`}
-                style={{ minWidth: 120 }}
-                onClick={() => setShowFavorites((v) => !v)}
-                title="Show Favorites"
-                aria-pressed={showFavorites}
-                aria-label="Show Favorites"
-                tabIndex={0}
-              >
-                {showFavorites ? "★ Favorites" : "☆ Favorites"}
-              </button>
-              <button
-                className={`category-filter${
-                  showRecentlyWatched ? " active" : ""
-                }`}
-                style={{ minWidth: 120 }}
-                onClick={() => setShowRecentlyWatched((v) => !v)}
-                title="Show Recently Watched"
-                aria-pressed={showRecentlyWatched}
-                aria-label="Show Recently Watched"
-                tabIndex={0}
-              >
-                {showRecentlyWatched
-                  ? "⏱ Recently Watched"
-                  : "⏱ Recently Watched"}
-              </button>
-              <select
-                value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value)}
-                className="category-filter"
-                aria-label="Filter by category"
-                tabIndex={0}
-              >
-                <option value="all">All Categories</option>
-                {categories.map((category) => (
-                  <option key={category} value={category}>
-                    {category} ({channelGroups[category].length})
-                  </option>
-                ))}
-              </select>
-              <select
-                value={sortOption}
-                onChange={(e) => setSortOption(e.target.value)}
-                className="category-filter"
-                style={{ minWidth: 120 }}
-                title="Sort channels"
-                aria-label="Sort channels"
-                tabIndex={0}
-              >
-                <option value="default">Sort: Default</option>
-                <option value="title-az">Title (A-Z)</option>
-                <option value="title-za">Title (Z-A)</option>
-                <option value="group">Group</option>
-              </select>
-              <div className="view-toggle">
-                <button
-                  className={`view-button${
-                    viewMode === "list" ? " active" : ""
-                  }`}
-                  onClick={() => setViewMode("list")}
-                  title="List view"
-                  aria-label="List view"
-                  tabIndex={0}
-                >
-                  📃
-                </button>
-                <button
-                  className={`view-button${
-                    viewMode === "grid" ? " active" : ""
-                  }`}
-                  onClick={() => setViewMode("grid")}
-                  title="Grid view"
-                  aria-label="Grid view"
-                  tabIndex={0}
-                >
-                  🟦
-                </button>
-              </div>
-            </div>
-          </div>
-          <div className={`channels-container ${viewMode}`}>
-            {showSkeleton ? (
-              Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="channel-item card skeleton">
-                  <div className="channel-logo-container">
-                    <div className="channel-logo-fallback skeleton-box" />
-                  </div>
-                  <div className="channel-info">
-                    <div
-                      className="channel-title skeleton-box"
-                      style={{ width: "60%" }}
-                    />
-                    <div className="channel-meta">
-                      <div
-                        className="channel-group badge skeleton-box"
-                        style={{ width: "40%" }}
-                      />
-                    </div>
-                  </div>
-                  <div className="channel-actions">
-                    <div
-                      className="favorite-button skeleton-box"
-                      style={{ width: 24, height: 24, borderRadius: "50%" }}
-                    />
-                    <div
-                      className="play-button skeleton-box"
-                      style={{ width: 32, height: 32, borderRadius: "50%" }}
-                    />
-                    <div
-                      className="info-button skeleton-box"
-                      style={{ width: 24, height: 24, borderRadius: "50%" }}
-                    />
-                  </div>
-                </div>
-              ))
-            ) : viewMode === "list" ? (
-              <List
-                ref={listRef}
-                height={600}
-                itemCount={displayChannels.length}
-                itemSize={80}
-                width={"100%"}
-                style={{ overflowX: "hidden" }}
-              >
-                {({ index, style }) => {
-                  const channel = displayChannels[index];
-                  const isSelected = selectedChannel?.id === channel.id;
-                  // Only apply 'active' if keyboard navigation is in use and highlightedIndex matches
-                  const isHighlighted =
-                    highlightedIndex !== 0 && index === highlightedIndex;
-                  return (
-                    <div
-                      key={channel.id}
-                      style={style}
-                      className={`channel-item card ${
-                        isSelected ? "selected active playing" : ""
-                      }${isHighlighted ? " active" : ""}`}
-                      onClick={() => handleChannelClick(channel)}
-                      tabIndex={0}
-                      role="button"
-                      aria-pressed={isSelected}
-                      aria-label={`Select channel ${channel.title}`}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ")
-                          handleChannelClick(channel);
-                      }}
-                    >
-                      <div className="channel-logo-container">
-                        {channel.logo ? (
-                          <img
-                            src={channel.logo}
-                            alt={channel.title}
-                            className="channel-logo"
-                            onError={(e) => {
-                              e.target.style.display = "none";
-                              e.target.nextSibling.style.display = "flex";
-                            }}
-                          />
-                        ) : null}
-                        <div
-                          className="channel-logo-fallback"
-                          style={{ display: channel.logo ? "none" : "flex" }}
-                        >
-                          {channel.country ? (
-                            <span className="flag">🌍</span>
-                          ) : (
-                            "📺"
-                          )}
-                        </div>
-                      </div>
-                      <div className="channel-info">
-                        <h3 className="channel-title">{channel.title}</h3>
-                        <div className="channel-meta">
-                          <span
-                            className="channel-group badge"
-                            title={channel.group}
-                          >
-                            📁 {channel.group}
-                          </span>
-                          {channel.country && (
-                            <span className="channel-country badge">
-                              🌍 {channel.country}
-                            </span>
-                          )}
-                          {channel.language && (
-                            <span className="channel-language badge">
-                              🗣️ {channel.language}
-                            </span>
-                          )}
-                          {channel.radio && (
-                            <span className="channel-type badge">📻 Radio</span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="channel-actions">
-                        <button
-                          className={`favorite-button${
-                            favorites.includes(channel.id) ? " favorited" : ""
-                          }`}
-                          title={
-                            favorites.includes(channel.id)
-                              ? "Remove from favorites"
-                              : "Add to favorites"
-                          }
-                          aria-label={
-                            favorites.includes(channel.id)
-                              ? `Remove ${channel.title} from favorites`
-                              : `Add ${channel.title} to favorites`
-                          }
-                          tabIndex={0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleFavorite(channel.id);
-                          }}
-                        >
-                          {favorites.includes(channel.id) ? "★" : "☆"}
-                        </button>
-                        <button
-                          className="play-button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleChannelClick(channel);
-                          }}
-                          title="Play channel"
-                          aria-label={`Play channel ${channel.title}`}
-                          tabIndex={0}
-                        >
-                          ▶️
-                        </button>
-                        <button
-                          className="info-button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setModalChannel(channel);
-                          }}
-                          title="Channel info"
-                          aria-label={`Show info for channel ${channel.title}`}
-                          tabIndex={0}
-                        >
-                          ℹ️
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }}
-              </List>
-            ) : filteredChannels.length === 0 ? (
-              <div className="no-channels">
-                <div className="no-channels-icon">📭</div>
-                <h3>No channels found</h3>
-                <p>Try adjusting your search or filter criteria</p>
-              </div>
-            ) : (
-              displayChannels.map((channel, idx) => (
-                <div
-                  key={channel.id}
-                  className={`channel-item card ${
-                    selectedChannel?.id === channel.id ? "selected" : ""
-                  } ${idx === highlightedIndex ? "active" : ""} ${
-                    channel.id === selectedChannel?.id ? "playing" : ""
-                  }`}
-                  onClick={() => handleChannelClick(channel)}
-                  tabIndex={0}
-                  role="button"
-                  aria-pressed={selectedChannel?.id === channel.id}
-                  aria-label={`Select channel ${channel.title}`}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ")
-                      handleChannelClick(channel);
-                  }}
-                  ref={(el) => (itemRefs.current[idx] = el)}
-                >
-                  <div className="channel-logo-container">
-                    {channel.logo ? (
-                      <img
-                        src={channel.logo}
-                        alt={channel.title}
-                        className="channel-logo"
-                        onError={(e) => {
-                          e.target.style.display = "none";
-                          e.target.nextSibling.style.display = "flex";
-                        }}
-                      />
-                    ) : null}
-                    <div
-                      className="channel-logo-fallback"
-                      style={{ display: channel.logo ? "none" : "flex" }}
-                    >
-                      {channel.country ? (
-                        <span className="flag">🌍</span>
-                      ) : (
-                        "📺"
-                      )}
-                    </div>
-                  </div>
-                  <div className="channel-info">
-                    <h3 className="channel-title">{channel.title}</h3>
-                    <div className="channel-meta">
-                      <span
-                        className="channel-group badge"
-                        title={channel.group}
-                      >
-                        📁 {channel.group}
-                      </span>
-                      {channel.country && (
-                        <span className="channel-country badge">
-                          🌍 {channel.country}
-                        </span>
-                      )}
-                      {channel.language && (
-                        <span className="channel-language badge">
-                          🗣️ {channel.language}
-                        </span>
-                      )}
-                      {channel.radio && (
-                        <span className="channel-type badge">📻 Radio</span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="channel-actions">
-                    <button
-                      className={`favorite-button${
-                        favorites.includes(channel.id) ? " favorited" : ""
-                      }`}
-                      title={
-                        favorites.includes(channel.id)
-                          ? "Remove from favorites"
-                          : "Add to favorites"
-                      }
-                      aria-label={
-                        favorites.includes(channel.id)
-                          ? `Remove ${channel.title} from favorites`
-                          : `Add ${channel.title} to favorites`
-                      }
-                      tabIndex={0}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleFavorite(channel.id);
-                      }}
-                    >
-                      {favorites.includes(channel.id) ? "★" : "☆"}
-                    </button>
-                    <button
-                      className="play-button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleChannelClick(channel);
-                      }}
-                      title="Play channel"
-                      aria-label={`Play channel ${channel.title}`}
-                      tabIndex={0}
-                    >
-                      ▶️
-                    </button>
-                    <button
-                      className="info-button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setModalChannel(channel);
-                      }}
-                      title="Channel info"
-                      aria-label={`Show info for channel ${channel.title}`}
-                      tabIndex={0}
-                    >
-                      ℹ️
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  ) : (
-    <div className="channel-list rich">
-      {/* Channel Info Modal */}
+  const favCount = useMemo(
+    () => visibleChannels.filter((c) => favoriteSet.has(c.id)).length,
+    [visibleChannels, favoriteSet]
+  );
+
+  const recentCount = useMemo(() => {
+    const visibleIds = new Set(visibleChannels.map((c) => c.id));
+    const visibleUrls = new Set(visibleChannels.map((c) => c.url));
+    return continueWatching.filter(
+      (item) => visibleIds.has(item.channelId) || visibleUrls.has(item.channelUrl)
+    ).length;
+  }, [visibleChannels, continueWatching]);
+
+  const resetFilters = () => {
+    setSearchQuery("");
+    setSelectedCategory("all");
+    setSelectedCountry("all");
+    setActiveTab("all");
+    setSortOption("default");
+  };
+
+  return (
+    <div
+      className={`channel-list ${fullscreenOverlay ? "is-fullscreen" : ""}`}
+    >
       {modalChannel && (
         <ChannelInfoModal
           channel={modalChannel}
-          epgData={epgData}
           epgLoading={epgLoading}
           epgError={epgError}
-          currentProg={currentProg}
-          nextProg={nextProg}
+          currentProg={epgResult.current}
+          nextProg={epgResult.next}
+          upcomingProgs={epgResult.upcoming}
+          isFavorite={favoriteSet.has(modalChannel.id)}
+          onToggleFavorite={() => toggleFavorite(modalChannel.id)}
           onClose={() => setModalChannel(null)}
+          onPlay={handleChannelClick}
         />
       )}
+
       <div className="channel-list-header">
-        <div className="header-top">
-          <h2>
-            📺 Channels{" "}
-            <span className="count-badge">{displayChannels.length}</span>
-          </h2>
-          <button className="close-button" onClick={onClose}>
-            ✕
-          </button>
+        <div className="channel-list-top">
+          <div className="channel-list-heading">
+            <h2>Channels</h2>
+            <span className="channel-list-count tabular-nums">
+              {filteredChannels.length.toLocaleString()}
+            </span>
+          </div>
+          <div className="channel-list-top-actions">
+            {hiddenChannelIds.size > 0 && (
+              <button
+                className="icon-btn"
+                onClick={resetHiddenChannels}
+                title={`Restore ${hiddenChannelIds.size} hidden channel(s)`}
+                aria-label="Restore hidden channels"
+              >
+                <RotateCcw size={14} />
+              </button>
+            )}
+            <button
+              className="icon-btn"
+              onClick={handleShuffleChannel}
+              disabled={filteredChannels.length === 0}
+              title="Play random channel"
+              aria-label="Play random channel"
+            >
+              <Shuffle size={15} />
+            </button>
+            <div className="view-toggle" role="group" aria-label="View mode">
+              <button
+                className={`view-btn ${viewMode === "list" ? "active" : ""}`}
+                onClick={() => setViewMode("list")}
+                title="List view"
+                aria-label="List view"
+                aria-pressed={viewMode === "list"}
+              >
+                <ListIcon size={15} />
+              </button>
+              <button
+                className={`view-btn ${viewMode === "grid" ? "active" : ""}`}
+                onClick={() => setViewMode("grid")}
+                title="Grid view"
+                aria-label="Grid view"
+                aria-pressed={viewMode === "grid"}
+              >
+                <LayoutGrid size={15} />
+              </button>
+            </div>
+            {onClose && (
+              <button
+                className="icon-btn mobile-only-close"
+                onClick={onClose}
+                title="Close channel list"
+                aria-label="Close channel list"
+              >
+                <X size={16} />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="search-container">
+        <div className="search-box">
+          <Search className="search-box-icon" size={15} aria-hidden="true" />
           <input
             type="text"
-            placeholder="Search channels..."
+            placeholder="Search channels (press /)"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="search-input"
+            className="search-box-input"
             aria-label="Search channels"
             ref={externalSearchInputRef || searchInputRef}
             onKeyDown={handleSearchKeyDown}
           />
-          <div className="search-icon">🔍</div>
+          {searchQuery && (
+            <button
+              className="search-box-clear"
+              onClick={() => setSearchQuery("")}
+              title="Clear search"
+              aria-label="Clear search"
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
 
-        <div className="filter-controls">
+        <div className="channel-tabs" role="tablist" aria-label="Channel filter">
           <button
-            className={`category-filter${showFavorites ? " active" : ""}`}
-            style={{ minWidth: 120 }}
-            onClick={() => setShowFavorites((v) => !v)}
-            title="Show Favorites"
-            aria-pressed={showFavorites}
-            aria-label="Show Favorites"
-            tabIndex={0}
+            role="tab"
+            aria-selected={activeTab === "all"}
+            className={`channel-tab ${activeTab === "all" ? "active" : ""}`}
+            onClick={() => setActiveTab("all")}
           >
-            {showFavorites ? "★ Favorites" : "☆ Favorites"}
+            All{" "}
+            <span className="tabular-nums">
+              {visibleChannels.length.toLocaleString()}
+            </span>
           </button>
           <button
-            className={`category-filter${showRecentlyWatched ? " active" : ""}`}
-            style={{ minWidth: 120 }}
-            onClick={() => setShowRecentlyWatched((v) => !v)}
-            title="Show Recently Watched"
-            aria-pressed={showRecentlyWatched}
-            aria-label="Show Recently Watched"
-            tabIndex={0}
+            role="tab"
+            aria-selected={activeTab === "favorites"}
+            className={`channel-tab ${
+              activeTab === "favorites" ? "active" : ""
+            }`}
+            onClick={() => setActiveTab("favorites")}
           >
-            {showRecentlyWatched ? "⏱ Recently Watched" : "⏱ Recently Watched"}
+            Favorites <span className="tabular-nums">{favCount}</span>
           </button>
+          <button
+            role="tab"
+            aria-selected={activeTab === "recent"}
+            className={`channel-tab ${activeTab === "recent" ? "active" : ""}`}
+            onClick={() => setActiveTab("recent")}
+          >
+            Recent <span className="tabular-nums">{recentCount}</span>
+          </button>
+        </div>
+
+        <div className="filter-selects">
           <select
             value={selectedCategory}
             onChange={(e) => setSelectedCategory(e.target.value)}
-            className="category-filter"
+            className="filter-select"
             aria-label="Filter by category"
-            tabIndex={0}
           >
             <option value="all">All Categories</option>
             {categories.map((category) => (
@@ -793,322 +523,126 @@ const ChannelList = ({
               </option>
             ))}
           </select>
+
+          {countries.length > 0 && (
+            <select
+              value={selectedCountry}
+              onChange={(e) => setSelectedCountry(e.target.value)}
+              className="filter-select"
+              aria-label="Filter by country"
+            >
+              <option value="all">All Countries</option>
+              {countries.map((country) => (
+                <option key={country} value={country}>
+                  {country}
+                </option>
+              ))}
+            </select>
+          )}
+
           <select
             value={sortOption}
             onChange={(e) => setSortOption(e.target.value)}
-            className="category-filter"
-            style={{ minWidth: 120 }}
-            title="Sort channels"
+            className="filter-select"
             aria-label="Sort channels"
-            tabIndex={0}
           >
-            <option value="default">Sort: Default</option>
-            <option value="title-az">Title (A-Z)</option>
-            <option value="title-za">Title (Z-A)</option>
-            <option value="group">Group</option>
+            <option value="default">Default Order</option>
+            <option value="title-az">Name (A–Z)</option>
+            <option value="title-za">Name (Z–A)</option>
+            <option value="group">By Category</option>
           </select>
-          <div className="view-toggle">
-            <button
-              className={`view-button ${viewMode === "list" ? "active" : ""}`}
-              onClick={() => setViewMode("list")}
-              title="List view"
-            >
-              ☰
-            </button>
-            <button
-              className={`view-button ${viewMode === "grid" ? "active" : ""}`}
-              onClick={() => setViewMode("grid")}
-              title="Grid view"
-            >
-              ⊞
-            </button>
-          </div>
         </div>
       </div>
 
-      <div className={`channels-container ${viewMode}`}>
-        {showSkeleton ? (
-          Array.from({ length: 8 }).map((_, i) => (
-            <div key={i} className="channel-item card skeleton">
-              <div className="channel-logo-container">
-                <div className="channel-logo-fallback skeleton-box" />
-              </div>
-              <div className="channel-info">
-                <div
-                  className="channel-title skeleton-box"
-                  style={{ width: "60%" }}
-                />
-                <div className="channel-meta">
-                  <div
-                    className="channel-group badge skeleton-box"
-                    style={{ width: "40%" }}
-                  />
-                </div>
-              </div>
-              <div className="channel-actions">
-                <div
-                  className="favorite-button skeleton-box"
-                  style={{ width: 24, height: 24, borderRadius: "50%" }}
-                />
-                <div
-                  className="play-button skeleton-box"
-                  style={{ width: 32, height: 32, borderRadius: "50%" }}
-                />
-                <div className="info-button skeleton-box" />
-              </div>
-            </div>
-          ))
+      <div className={`channels-container ${viewMode}`} ref={containerRef}>
+        {filteredChannels.length === 0 ? (
+          <div className="empty-channels">
+            <Tv size={28} className="empty-channels-icon" aria-hidden="true" />
+            <h3>No matching channels</h3>
+            <p>
+              {activeTab === "favorites"
+                ? "Star channels in the directory to build your favorites list."
+                : activeTab === "recent"
+                  ? "Channels you watch will appear here for quick switching."
+                  : "Adjust your search query or category filter."}
+            </p>
+            {(searchQuery ||
+              selectedCategory !== "all" ||
+              selectedCountry !== "all" ||
+              activeTab !== "all") && (
+              <button className="btn-secondary btn-sm" onClick={resetFilters}>
+                Reset Filters
+              </button>
+            )}
+          </div>
         ) : viewMode === "list" ? (
           <List
             ref={listRef}
-            height={600}
-            itemCount={displayChannels.length}
-            itemSize={80}
-            width={"100%"}
-            style={{ overflowX: "hidden" }}
+            height={containerSize.height}
+            itemCount={filteredChannels.length}
+            itemSize={64}
+            width="100%"
+            overscanCount={8}
           >
             {({ index, style }) => {
-              const channel = displayChannels[index];
+              const channel = filteredChannels[index];
               const isSelected = selectedChannel?.id === channel.id;
-              // Only apply 'active' if keyboard navigation is in use and highlightedIndex matches
               const isHighlighted =
-                highlightedIndex !== 0 && index === highlightedIndex;
+                highlightedIndex > 0 && index === highlightedIndex;
+
               return (
-                <div
+                <ChannelItem
                   key={channel.id}
+                  channel={channel}
                   style={style}
-                  className={`channel-item card ${
-                    isSelected ? "selected active playing" : ""
-                  }${isHighlighted ? " active" : ""}`}
+                  viewMode="list"
+                  isSelected={isSelected}
+                  isHighlighted={isHighlighted}
+                  isDead={deadChannelIds.has(channel.id)}
+                  isFavorite={favoriteSet.has(channel.id)}
                   onClick={() => handleChannelClick(channel)}
-                  tabIndex={0}
-                  role="button"
-                  aria-pressed={isSelected}
-                  aria-label={`Select channel ${channel.title}`}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ")
-                      handleChannelClick(channel);
-                  }}
-                >
-                  <div className="channel-logo-container">
-                    {channel.logo ? (
-                      <img
-                        src={channel.logo}
-                        alt={channel.title}
-                        className="channel-logo"
-                        onError={(e) => {
-                          e.target.style.display = "none";
-                          e.target.nextSibling.style.display = "flex";
-                        }}
-                      />
-                    ) : null}
-                    <div
-                      className="channel-logo-fallback"
-                      style={{ display: channel.logo ? "none" : "flex" }}
-                    >
-                      {channel.country ? (
-                        <span className="flag">🌍</span>
-                      ) : (
-                        "📺"
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="channel-info">
-                    <h3 className="channel-title">{channel.title}</h3>
-                    <div className="channel-meta">
-                      <span
-                        className="channel-group badge"
-                        title={channel.group}
-                      >
-                        📁 {channel.group}
-                      </span>
-                      {channel.country && (
-                        <span className="channel-country badge">
-                          🌍 {channel.country}
-                        </span>
-                      )}
-                      {channel.language && (
-                        <span className="channel-language badge">
-                          🗣️ {channel.language}
-                        </span>
-                      )}
-                      {channel.radio && (
-                        <span className="channel-type badge">📻 Radio</span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="channel-actions">
-                    <button
-                      className={`favorite-button${
-                        favorites.includes(channel.id) ? " favorited" : ""
-                      }`}
-                      title={
-                        favorites.includes(channel.id)
-                          ? "Remove from favorites"
-                          : "Add to favorites"
-                      }
-                      aria-label={
-                        favorites.includes(channel.id)
-                          ? `Remove ${channel.title} from favorites`
-                          : `Add ${channel.title} to favorites`
-                      }
-                      tabIndex={0}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleFavorite(channel.id);
-                      }}
-                    >
-                      {favorites.includes(channel.id) ? "★" : "☆"}
-                    </button>
-                    <button
-                      className="play-button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleChannelClick(channel);
-                      }}
-                      title="Play channel"
-                      aria-label={`Play channel ${channel.title}`}
-                      tabIndex={0}
-                    >
-                      ▶️
-                    </button>
-                    <button
-                      className="info-button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setModalChannel(channel);
-                      }}
-                      title="Channel info"
-                      aria-label={`Show info for channel ${channel.title}`}
-                      tabIndex={0}
-                    >
-                      ℹ️
-                    </button>
-                  </div>
-                </div>
+                  onFavorite={() => toggleFavorite(channel.id)}
+                  onInfo={() => setModalChannel(channel)}
+                />
               );
             }}
           </List>
-        ) : displayChannels.length === 0 ? (
-          <div className="no-channels">
-            <div className="no-channels-icon">📭</div>
-            <h3>No channels found</h3>
-            <p>Try adjusting your search or filter criteria</p>
-          </div>
         ) : (
-          displayChannels.map((channel, idx) => (
-            <div
-              key={channel.id}
-              className={`channel-item card ${
-                selectedChannel?.id === channel.id ? "selected" : ""
-              } ${idx === highlightedIndex ? "active" : ""} ${
-                channel.id === selectedChannel?.id ? "playing" : ""
-              }`}
-              onClick={() => handleChannelClick(channel)}
-              tabIndex={0}
-              role="button"
-              aria-pressed={selectedChannel?.id === channel.id}
-              aria-label={`Select channel ${channel.title}`}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ")
-                  handleChannelClick(channel);
-              }}
-              ref={(el) => (itemRefs.current[idx] = el)}
-            >
-              <div className="channel-logo-container">
-                {channel.logo ? (
-                  <img
-                    src={channel.logo}
-                    alt={channel.title}
-                    className="channel-logo"
-                    onError={(e) => {
-                      e.target.style.display = "none";
-                      e.target.nextSibling.style.display = "flex";
-                    }}
+          <Grid
+            ref={gridRef}
+            className="virtual-grid"
+            columnCount={columnCount}
+            columnWidth={columnWidth}
+            height={containerSize.height}
+            rowCount={rowCount}
+            rowHeight={156}
+            width={containerSize.width}
+            overscanRowCount={3}
+          >
+            {({ columnIndex, rowIndex, style }) => {
+              const idx = rowIndex * columnCount + columnIndex;
+              const channel = filteredChannels[idx];
+              if (!channel) return null;
+
+              return (
+                <div style={{ ...style, padding: 4 }}>
+                  <ChannelItem
+                    key={channel.id}
+                    channel={channel}
+                    style={{ width: "100%", height: "100%" }}
+                    viewMode="grid"
+                    isSelected={selectedChannel?.id === channel.id}
+                    isHighlighted={idx === highlightedIndex}
+                    isDead={deadChannelIds.has(channel.id)}
+                    isFavorite={favoriteSet.has(channel.id)}
+                    onClick={() => handleChannelClick(channel)}
+                    onFavorite={() => toggleFavorite(channel.id)}
+                    onInfo={() => setModalChannel(channel)}
                   />
-                ) : null}
-                <div
-                  className="channel-logo-fallback"
-                  style={{ display: channel.logo ? "none" : "flex" }}
-                >
-                  {channel.country ? <span className="flag">🌍</span> : "📺"}
                 </div>
-              </div>
-
-              <div className="channel-info">
-                <h3 className="channel-title">{channel.title}</h3>
-                <div className="channel-meta">
-                  <span className="channel-group badge" title={channel.group}>
-                    📁 {channel.group}
-                  </span>
-                  {channel.country && (
-                    <span className="channel-country badge">
-                      🌍 {channel.country}
-                    </span>
-                  )}
-                  {channel.language && (
-                    <span className="channel-language badge">
-                      🗣️ {channel.language}
-                    </span>
-                  )}
-                  {channel.radio && (
-                    <span className="channel-type badge">📻 Radio</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="channel-actions">
-                <button
-                  className={`favorite-button${
-                    favorites.includes(channel.id) ? " favorited" : ""
-                  }`}
-                  title={
-                    favorites.includes(channel.id)
-                      ? "Remove from favorites"
-                      : "Add to favorites"
-                  }
-                  aria-label={
-                    favorites.includes(channel.id)
-                      ? `Remove ${channel.title} from favorites`
-                      : `Add ${channel.title} to favorites`
-                  }
-                  tabIndex={0}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleFavorite(channel.id);
-                  }}
-                >
-                  {favorites.includes(channel.id) ? "★" : "☆"}
-                </button>
-                <button
-                  className="play-button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleChannelClick(channel);
-                  }}
-                  title="Play channel"
-                  aria-label={`Play channel ${channel.title}`}
-                  tabIndex={0}
-                >
-                  ▶️
-                </button>
-                <button
-                  className="info-button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setModalChannel(channel);
-                  }}
-                  title="Channel info"
-                  aria-label={`Show info for channel ${channel.title}`}
-                  tabIndex={0}
-                >
-                  ℹ️
-                </button>
-              </div>
-            </div>
-          ))
+              );
+            }}
+          </Grid>
         )}
       </div>
     </div>

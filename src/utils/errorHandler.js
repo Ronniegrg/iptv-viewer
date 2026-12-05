@@ -44,17 +44,23 @@ export const classifyError = (error) => {
   // Network errors
   if (
     error.message?.includes("Network Error") ||
+    error.message?.includes("networkError") ||
     error.message?.includes("timeout") ||
-    error.message?.includes("network")
+    error.message?.includes("network") ||
+    error.type === "networkError"
   ) {
     return ErrorTypes.NETWORK;
   }
 
   // Stream errors
   if (
+    error === "hlsError" ||
     error.message?.includes("stream") ||
     error.message?.includes("playback") ||
-    error.message?.includes("media")
+    error.message?.includes("media") ||
+    error.message?.includes("HLS") ||
+    error.type === "mediaError" ||
+    error.type === "STREAM_ERROR"
   ) {
     return ErrorTypes.STREAM;
   }

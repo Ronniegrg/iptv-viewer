@@ -1,29 +1,73 @@
+import Fuse from "fuse.js";
+
 /**
- * M3U Playlist Parser
- * Parses M3U playlist files and extracts channel information
+ * M3U Playlist Parser & Search Utilities
+ * Parses M3U/M3U8 playlists with deterministic portable channel IDs,
+ * playlist-level EPG URLs, and Fuse.js fuzzy search.
  */
 
+function hashUrl(str) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
+export function extractPlaylistEpgUrl(content) {
+  if (!content || typeof content !== "string") return "";
+  const firstLine = content.split(/\r?\n/, 3)[0] || "";
+  const match = firstLine.match(/(?:x-tvg-url|url-tvg)="([^"]+)"/i);
+  if (!match) return "";
+  // Some playlists provide comma-separated URLs; take the first valid http(s) URL
+  const firstUrl = match[1].split(",")[0]?.trim() || "";
+  return /^https?:\/\//i.test(firstUrl) ? firstUrl : "";
+}
+
 export function parseM3U(content) {
-  const lines = content.split("\n").map((line) => line.trim());
+  if (!content || typeof content !== "string") return [];
+  const lines = content.split(/\r?\n/).map((line) => line.trim());
   const channels = [];
+  const seenIds = new Map();
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
     if (line.startsWith("#EXTINF:")) {
-      // Parse the EXTINF line
       const extinfData = parseExtinf(line);
-      const nextLine = lines[i + 1];
+      let j = i + 1;
+      while (j < lines.length && (!lines[j] || lines[j].startsWith("#"))) {
+        if (lines[j].startsWith("#EXTGRP:")) {
+          const grp = lines[j].substring(8).trim();
+          if (
+            grp &&
+            (!extinfData.group || extinfData.group === "Uncategorized")
+          ) {
+            extinfData.group = grp;
+          }
+        }
+        j++;
+      }
 
+      const nextLine = lines[j];
       if (nextLine && !nextLine.startsWith("#")) {
-        // Next line should be the URL
-        const channel = {
-          id: channels.length + 1,
-          url: nextLine.trim(),
+        const cleanUrl = nextLine.trim();
+        const baseId = `ch_${hashUrl(cleanUrl)}`;
+        const count = seenIds.get(baseId) || 0;
+        seenIds.set(baseId, count + 1);
+        const id = count === 0 ? baseId : `${baseId}_${count}`;
+
+        channels.push({
+          id,
+          url: cleanUrl,
           ...extinfData,
-        };
-        channels.push(channel);
-        i++; // Skip the URL line in next iteration
+        });
+        i = j;
       }
     }
   }
@@ -32,21 +76,28 @@ export function parseM3U(content) {
 }
 
 function parseExtinf(extinf) {
-  // Remove #EXTINF: prefix
   const content = extinf.substring(8);
-
-  // Split by comma to separate duration and metadata
   const commaIndex = content.indexOf(",");
-  if (commaIndex === -1) return {};
+  if (commaIndex === -1) {
+    return {
+      title: "Unknown Channel",
+      duration: -1,
+      logo: "",
+      group: "Uncategorized",
+      country: "",
+      language: "",
+      tvgId: "",
+      tvgName: "",
+      radio: false,
+    };
+  }
 
   const metadataStr = content.substring(0, commaIndex);
   const title = content.substring(commaIndex + 1).trim();
-
-  // Parse metadata attributes
   const metadata = parseMetadata(metadataStr);
 
   return {
-    title: title || "Unknown Channel",
+    title: title || metadata["tvg-name"] || "Unknown Channel",
     duration: metadata.duration || -1,
     logo: metadata["tvg-logo"] || metadata.logo || "",
     group: metadata["group-title"] || metadata.group || "Uncategorized",
@@ -61,13 +112,11 @@ function parseExtinf(extinf) {
 function parseMetadata(metadataStr) {
   const metadata = {};
 
-  // Extract duration (first number)
   const durationMatch = metadataStr.match(/^(-?\d+(?:\.\d+)?)/);
   if (durationMatch) {
     metadata.duration = parseFloat(durationMatch[1]);
   }
 
-  // Extract key-value pairs
   const kvRegex = /(\w+(?:-\w+)*)="([^"]*?)"/g;
   let match;
 
@@ -94,14 +143,33 @@ export function groupChannelsByCategory(channels) {
   return groups;
 }
 
-export function searchChannels(channels, query) {
-  if (!query.trim()) return channels;
+export function createChannelSearcher(channels) {
+  return new Fuse(channels, {
+    keys: [
+      { name: "title", weight: 0.6 },
+      { name: "group", weight: 0.2 },
+      { name: "country", weight: 0.1 },
+      { name: "language", weight: 0.1 },
+    ],
+    threshold: 0.35,
+    ignoreLocation: true,
+    minMatchCharLength: 2,
+  });
+}
 
-  const searchTerm = query.toLowerCase();
-  return channels.filter(
-    (channel) =>
-      channel.title.toLowerCase().includes(searchTerm) ||
-      channel.group.toLowerCase().includes(searchTerm) ||
-      channel.country.toLowerCase().includes(searchTerm)
-  );
+export function searchChannels(channels, query, fuseInstance) {
+  const trimmed = query?.trim();
+  if (!trimmed) return channels;
+
+  if (trimmed.length < 2 || !fuseInstance) {
+    const searchTerm = trimmed.toLowerCase();
+    return channels.filter(
+      (channel) =>
+        channel.title?.toLowerCase().includes(searchTerm) ||
+        channel.group?.toLowerCase().includes(searchTerm) ||
+        channel.country?.toLowerCase().includes(searchTerm)
+    );
+  }
+
+  return fuseInstance.search(trimmed).map((result) => result.item);
 }

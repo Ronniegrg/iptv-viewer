@@ -1,6 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import axios from "axios";
-import { parseM3U } from "./utils/m3uParser";
+import { parseM3U, extractPlaylistEpgUrl } from "./utils/m3uParser";
+import { WatchStateProvider } from "./context/WatchStateContext";
+import { useWatchState } from "./hooks/useWatchState";
 import VideoPlayer from "./components/VideoPlayer";
 import ChannelList from "./components/ChannelList";
 import LoadingSpinner from "./components/LoadingSpinner";
@@ -8,75 +10,143 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import ContinueWatching from "./components/ContinueWatching";
 import { getErrorDetails, classifyError } from "./utils/errorHandler";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
-import { Search, Menu, X, Sun, Moon, Upload, Settings } from "lucide-react";
+import {
+  PanelLeft,
+  PanelLeftClose,
+  Sun,
+  Moon,
+  FolderOpen,
+  Keyboard,
+  X,
+  Upload,
+  Link,
+  FileText,
+  Trash2,
+  Copy,
+  Check,
+} from "lucide-react";
 import "./App.css";
 
-function App() {
+const CURATED_PLAYLISTS = [
+  {
+    id: "all",
+    name: "Global Directory",
+    desc: "Full public live TV index",
+    url: "https://iptv-org.github.io/iptv/index.m3u",
+  },
+  {
+    id: "news",
+    name: "News & Live Info",
+    desc: "International news networks",
+    url: "https://iptv-org.github.io/iptv/categories/news.m3u",
+  },
+  {
+    id: "sports",
+    name: "Sports",
+    desc: "Live sports & broadcasts",
+    url: "https://iptv-org.github.io/iptv/categories/sports.m3u",
+  },
+  {
+    id: "movies",
+    name: "Movies & Cinema",
+    desc: "Film & classic cinema streams",
+    url: "https://iptv-org.github.io/iptv/categories/movies.m3u",
+  },
+  {
+    id: "music",
+    name: "Music Television",
+    desc: "24/7 music video & radio feeds",
+    url: "https://iptv-org.github.io/iptv/categories/music.m3u",
+  },
+  {
+    id: "documentary",
+    name: "Documentary",
+    desc: "Science, history & nature",
+    url: "https://iptv-org.github.io/iptv/categories/documentary.m3u",
+  },
+  {
+    id: "kids",
+    name: "Kids & Animation",
+    desc: "Family & animated channels",
+    url: "https://iptv-org.github.io/iptv/categories/kids.m3u",
+  },
+  {
+    id: "us",
+    name: "United States",
+    desc: "US regional & national feeds",
+    url: "https://iptv-org.github.io/iptv/countries/us.m3u",
+  },
+];
+
+const ACTIVE_PLAYLIST_KEY = "iptv-active-playlist";
+
+function safeParseUrl(url) {
+  try {
+    return new URL(url);
+  } catch {
+    return null;
+  }
+}
+
+function getSavedActivePlaylist() {
+  try {
+    const raw = localStorage.getItem(ACTIVE_PLAYLIST_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.url === "string" && parsed.url.trim()) {
+      return parsed;
+    }
+  } catch {
+    // ignore invalid JSON
+  }
+  return null;
+}
+
+function AppContent() {
+  const { deadChannelIds, hiddenChannelIds } = useWatchState();
+
   const [channels, setChannels] = useState([]);
+  const [epgUrl, setEpgUrl] = useState("");
   const [selectedChannel, setSelectedChannel] = useState(null);
+  const [activePlaylistName, setActivePlaylistName] =
+    useState("Global Directory");
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
   const [isChannelListVisible, setIsChannelListVisible] = useState(true);
-  const [showDebugInfo, setShowDebugInfo] = useState(false);
+  const [showInspector, setShowInspector] = useState(false);
+  const [copiedInspectorUrl, setCopiedInspectorUrl] = useState(false);
+
   const [darkMode, setDarkMode] = useState(() => {
     const stored = localStorage.getItem("iptv-dark-mode");
-    if (stored) return stored === "true";
-    // Use system preference if no stored value
-    return (
-      window.matchMedia &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches
-    );
+    if (stored !== null) return stored === "true";
+    return true;
   });
+
   const [showPlaylistModal, setShowPlaylistModal] = useState(false);
+  const [playlistTab, setPlaylistTab] = useState("presets"); // 'presets' | 'url' | 'file'
   const [customUrl, setCustomUrl] = useState("");
+  const [pastedM3U, setPastedM3U] = useState("");
   const [uploadError, setUploadError] = useState("");
-  const [playlistHistory, setPlaylistHistory] = useState([]);
+  const [playlistHistory, setPlaylistHistory] = useState(() => {
+    try {
+      const stored = localStorage.getItem("iptv-playlist-history");
+      return stored ? JSON.parse(stored) : [];
+    } catch {
+      return [];
+    }
+  });
   const [showShortcutModal, setShowShortcutModal] = useState(false);
-  const [showShortcutToast, setShowShortcutToast] = useState(false);
 
   useEffect(() => {
-    localStorage.setItem("iptv-dark-mode", darkMode);
+    localStorage.setItem("iptv-dark-mode", String(darkMode));
     document.documentElement.classList.toggle("dark-mode", darkMode);
   }, [darkMode]);
 
-  useEffect(() => {
-    loadPlaylist();
-  }, []);
-
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (!channels.length || !selectedChannel) return;
-      const currentIndex = channels.findIndex(
-        (ch) => ch.id === selectedChannel.id
-      );
-      if (e.key === "ArrowRight") {
-        // Next channel
-        const nextIndex = (currentIndex + 1) % channels.length;
-        setSelectedChannel(channels[nextIndex]);
-      } else if (e.key === "ArrowLeft") {
-        // Previous channel
-        const prevIndex =
-          (currentIndex - 1 + channels.length) % channels.length;
-        setSelectedChannel(channels[prevIndex]);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [channels, selectedChannel]);
-
-  // Load last used custom playlist URL from localStorage
   useEffect(() => {
     const stored = localStorage.getItem("iptv-custom-url");
     if (stored) setCustomUrl(stored);
   }, []);
 
-  // Load playlist history from localStorage on mount
-  useEffect(() => {
-    const stored = localStorage.getItem("iptv-playlist-history");
-    if (stored) setPlaylistHistory(JSON.parse(stored));
-  }, []);
-
-  // Save playlist history to localStorage when changed
   useEffect(() => {
     localStorage.setItem(
       "iptv-playlist-history",
@@ -84,175 +154,190 @@ function App() {
     );
   }, [playlistHistory]);
 
-  useEffect(() => {
-    function handleKeyDown(e) {
-      if (
-        (e.key === "?" || (e.shiftKey && e.key === "/")) &&
-        !showShortcutModal
-      ) {
-        setShowShortcutModal(true);
+  const fetchPlaylistTextWithFallback = useCallback(async (url) => {
+    try {
+      const response = await axios.get(url, {
+        timeout: 15000,
+        responseType: "text",
+      });
+      if (typeof response.data === "string" && response.data.trim()) {
+        return response.data;
       }
-      if (e.key === "Escape" && showShortcutModal) {
-        setShowShortcutModal(false);
-      }
+    } catch {
+      // Fall through to same-origin CORS proxy
     }
-    window.addEventListener("keydown", handleKeyDown);
-    // Also listen on fullscreen element if present
-    function addFullscreenListener() {
-      const fsElem = document.fullscreenElement;
-      if (fsElem) {
-        fsElem.addEventListener("keydown", handleKeyDown);
-      }
-    }
-    function removeFullscreenListener() {
-      const fsElem = document.fullscreenElement;
-      if (fsElem) {
-        fsElem.removeEventListener("keydown", handleKeyDown);
-      }
-    }
-    document.addEventListener("fullscreenchange", addFullscreenListener);
-    document.addEventListener("fullscreenchange", removeFullscreenListener);
-    // Initial attach if already in fullscreen
-    addFullscreenListener();
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      removeFullscreenListener();
-      document.removeEventListener("fullscreenchange", addFullscreenListener);
-      document.removeEventListener(
-        "fullscreenchange",
-        removeFullscreenListener
-      );
-    };
-  }, [showShortcutModal]);
 
-  // Show toast when entering fullscreen
-  useEffect(() => {
-    function handleFullscreenChange() {
-      if (document.fullscreenElement) {
-        setShowShortcutToast(true);
-        setTimeout(() => setShowShortcutToast(false), 3500);
-      }
-    }
-    document.addEventListener("fullscreenchange", handleFullscreenChange);
-    return () =>
-      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    const proxyResponse = await axios.get(
+      `/api/playlist?url=${encodeURIComponent(url)}`,
+      { timeout: 15000, responseType: "text" }
+    );
+    return proxyResponse.data;
   }, []);
 
-  const loadPlaylist = async () => {
-    try {
-      setIsLoading(true);
-      setError(null);
+  const applyLoadedPlaylist = useCallback(
+    (rawText, label, sourceUrl) => {
+      const parsedChannels = parseM3U(rawText);
+      if (!parsedChannels.length) {
+        throw new Error("No valid channels were found in this playlist.");
+      }
 
-      const response = await axios.get(
-        "https://iptv-org.github.io/iptv/index.m3u",
-        {
-          timeout: 10000, // 10 seconds timeout
-        }
-      );
+      const detectedEpg = extractPlaylistEpgUrl(rawText);
+      setEpgUrl(detectedEpg);
+      setChannels(parsedChannels);
+      setSelectedChannel(parsedChannels[0]);
+      setActivePlaylistName(label);
 
-      const parsedChannels = parseM3U(response.data);
-      console.log(`Loaded ${parsedChannels.length} channels`);
-
-      // Log sample channels for debugging
-      if (parsedChannels.length > 0) {
-        console.log(
-          "Sample channels:",
-          parsedChannels.slice(0, 3).map((ch) => ({
-            title: ch.title,
-            url: ch.url?.substring(0, 100) + "...",
-            group: ch.group,
-          }))
+      if (sourceUrl) {
+        const isPreset = CURATED_PLAYLISTS.some((p) => p.url === sourceUrl);
+        localStorage.setItem(
+          ACTIVE_PLAYLIST_KEY,
+          JSON.stringify({
+            type: isPreset ? "preset" : "url",
+            url: sourceUrl,
+            name: label,
+          })
         );
       }
 
-      setChannels(parsedChannels);
+      setShowPlaylistModal(false);
+    },
+    []
+  );
 
-      if (parsedChannels.length > 0) {
-        // Auto-select first channel
-        const firstChannel = parsedChannels[0];
-        console.log("Auto-selecting first channel:", firstChannel.title);
-        setSelectedChannel(firstChannel);
+  const loadPlaylistUrl = useCallback(
+    async (url, label) => {
+      try {
+        setIsLoading(true);
+        setError(null);
+        setUploadError("");
+
+        const rawText = await fetchPlaylistTextWithFallback(url);
+        const parsed = safeParseUrl(url);
+        const resolvedName = label || (parsed ? parsed.hostname : "Custom Playlist");
+        applyLoadedPlaylist(rawText, resolvedName, url);
+      } catch (err) {
+        const errorType = classifyError(err);
+        const errorInfo = getErrorDetails(errorType);
+        setError(errorInfo.message);
+        setUploadError(err.message || errorInfo.message);
+      } finally {
+        setIsLoading(false);
       }
-    } catch (err) {
-      console.error("Failed to load playlist:", err);
-      const errorType = classifyError(err);
-      const errorInfo = getErrorDetails(errorType);
-      setError(errorInfo.message);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+    },
+    [fetchPlaylistTextWithFallback, applyLoadedPlaylist]
+  );
 
-  const handleChannelSelect = (channel) => {
+  useEffect(() => {
+    const saved = getSavedActivePlaylist();
+    if (saved) {
+      loadPlaylistUrl(saved.url, saved.name);
+    } else {
+      loadPlaylistUrl(CURATED_PLAYLISTS[0].url, CURATED_PLAYLISTS[0].name);
+    }
+  }, [loadPlaylistUrl]);
+
+  const handleChannelSelect = useCallback((channel) => {
     setSelectedChannel(channel);
-  };
+  }, []);
 
-  const handleVideoError = (error) => {
-    console.error("Video playback error:", error);
-    console.log("Selected channel details:", selectedChannel);
+  const handleVideoError = useCallback((err) => {
+    console.warn("Video playback warning:", err);
+  }, []);
 
-    // Log some diagnostic information
-    if (selectedChannel) {
-      console.log("Channel URL type:", typeof selectedChannel.url);
-      console.log("Channel URL length:", selectedChannel.url?.length);
-      console.log(
-        "Channel URL starts with:",
-        selectedChannel.url?.substring(0, 50)
-      );
-    }
-  };
+  const toggleChannelList = useCallback(() => {
+    setIsChannelListVisible((prev) => !prev);
+  }, []);
 
-  const toggleChannelList = () => {
-    setIsChannelListVisible(!isChannelListVisible);
-  };
+  const showChannelList = useCallback(() => setIsChannelListVisible(true), []);
 
-  const handleRetry = () => {
-    loadPlaylist();
-  };
-
-  const handleRemoveChannel = (channelToRemove) => {
-    setChannels((prev) => prev.filter((ch) => ch.id !== channelToRemove.id));
-    // If the removed channel is selected, select the next available channel
-    if (selectedChannel?.id === channelToRemove.id) {
-      const remaining = channels.filter((ch) => ch.id !== channelToRemove.id);
-      setSelectedChannel(remaining.length > 0 ? remaining[0] : null);
-    }
-  };
-
-  const handleStreamTimeout = () => {
+  const handleNextChannel = useCallback(() => {
     if (!channels.length || !selectedChannel) return;
     const currentIndex = channels.findIndex(
       (ch) => ch.id === selectedChannel.id
     );
-    const nextIndex = (currentIndex + 1) % channels.length;
-    setSelectedChannel(channels[nextIndex]);
-  };
+    const start = currentIndex >= 0 ? currentIndex : 0;
+
+    for (let offset = 1; offset <= channels.length; offset++) {
+      const candidate = channels[(start + offset) % channels.length];
+      if (
+        !hiddenChannelIds.has(candidate.id) &&
+        !deadChannelIds.has(candidate.id)
+      ) {
+        setSelectedChannel(candidate);
+        return;
+      }
+    }
+    for (let offset = 1; offset <= channels.length; offset++) {
+      const candidate = channels[(start + offset) % channels.length];
+      if (!hiddenChannelIds.has(candidate.id)) {
+        setSelectedChannel(candidate);
+        return;
+      }
+    }
+  }, [channels, selectedChannel, hiddenChannelIds, deadChannelIds]);
+
+  const handlePreviousChannel = useCallback(() => {
+    if (!channels.length || !selectedChannel) return;
+    const currentIndex = channels.findIndex(
+      (ch) => ch.id === selectedChannel.id
+    );
+    const start = currentIndex >= 0 ? currentIndex : 0;
+
+    for (let offset = 1; offset <= channels.length; offset++) {
+      const candidate =
+        channels[(start - offset + channels.length) % channels.length];
+      if (
+        !hiddenChannelIds.has(candidate.id) &&
+        !deadChannelIds.has(candidate.id)
+      ) {
+        setSelectedChannel(candidate);
+        return;
+      }
+    }
+    for (let offset = 1; offset <= channels.length; offset++) {
+      const candidate =
+        channels[(start - offset + channels.length) % channels.length];
+      if (!hiddenChannelIds.has(candidate.id)) {
+        setSelectedChannel(candidate);
+        return;
+      }
+    }
+  }, [channels, selectedChannel, hiddenChannelIds, deadChannelIds]);
+
+  const handleRemoveChannel = useCallback(
+    (channelToRemove) => {
+      setChannels((prev) => prev.filter((ch) => ch.id !== channelToRemove.id));
+      if (selectedChannel?.id === channelToRemove.id) {
+        const remaining = channels.filter((ch) => ch.id !== channelToRemove.id);
+        setSelectedChannel(remaining.length > 0 ? remaining[0] : null);
+      }
+    },
+    [channels, selectedChannel]
+  );
 
   const handleCustomUrlLoad = async (e, urlOverride) => {
     if (e) e.preventDefault();
+    const urlToLoad = (urlOverride || customUrl).trim();
+    if (!urlToLoad) return;
+
     setUploadError("");
     try {
       setIsLoading(true);
-      let data = "";
-      const urlToLoad = urlOverride || customUrl;
-      if (urlToLoad) {
-        const response = await axios.get(urlToLoad, { timeout: 10000 });
-        data = response.data;
-        localStorage.setItem("iptv-custom-url", urlToLoad);
-        // Update playlist history
-        setPlaylistHistory((prev) => {
-          const filtered = prev.filter((u) => u !== urlToLoad);
-          return [urlToLoad, ...filtered].slice(0, 10); // Keep max 10
-        });
-      }
-      const parsedChannels = parseM3U(data);
-      if (!parsedChannels.length)
-        throw new Error("No channels found in playlist.");
-      setChannels(parsedChannels);
-      setSelectedChannel(parsedChannels[0]);
-      setShowPlaylistModal(false);
+      const rawText = await fetchPlaylistTextWithFallback(urlToLoad);
+      const parsed = safeParseUrl(urlToLoad);
+      const resolvedName = parsed ? parsed.hostname : "Custom URL";
+
+      applyLoadedPlaylist(rawText, resolvedName, urlToLoad);
+
+      localStorage.setItem("iptv-custom-url", urlToLoad);
+      setPlaylistHistory((prev) => {
+        const filtered = prev.filter((u) => u !== urlToLoad);
+        return [urlToLoad, ...filtered].slice(0, 10);
+      });
     } catch (err) {
-      setUploadError("Failed to load playlist: " + (err.message || err));
+      setUploadError(
+        "Failed to load playlist: " + (err.message || "Unknown error")
+      );
     } finally {
       setIsLoading(false);
     }
@@ -260,18 +345,16 @@ function App() {
 
   const handleFileUpload = async (e) => {
     setUploadError("");
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     if (!file) return;
     try {
       setIsLoading(true);
       const text = await file.text();
-      const parsedChannels = parseM3U(text);
-      if (!parsedChannels.length)
-        throw new Error("No channels found in playlist.");
-      setChannels(parsedChannels);
-      setSelectedChannel(parsedChannels[0]);
-      setShowPlaylistModal(false);
-      localStorage.setItem("iptv-custom-url", "");
+      applyLoadedPlaylist(
+        text,
+        file.name.replace(/\.(m3u8?|txt)$/i, ""),
+        null
+      );
     } catch (err) {
       setUploadError("Failed to parse file: " + (err.message || err));
     } finally {
@@ -279,78 +362,72 @@ function App() {
     }
   };
 
-  // Function to load the default playlist
-  const handleLoadDefaultPlaylist = async () => {
+  const handlePasteM3U = (e) => {
+    e.preventDefault();
     setUploadError("");
     try {
-      setIsLoading(true);
-      const response = await axios.get(
-        "https://iptv-org.github.io/iptv/index.m3u",
-        { timeout: 10000 }
-      );
-      const parsedChannels = parseM3U(response.data);
-      if (!parsedChannels.length)
-        throw new Error("No channels found in playlist.");
-      setChannels(parsedChannels);
-      setSelectedChannel(parsedChannels[0]);
-      setShowPlaylistModal(false);
+      applyLoadedPlaylist(pastedM3U, "Pasted Playlist", null);
+      setPastedM3U("");
     } catch (err) {
       setUploadError(
-        "Failed to load default playlist: " + (err.message || err)
+        err.message || "No valid #EXTINF channel entries found in pasted text."
       );
-    } finally {
-      setIsLoading(false);
     }
   };
 
-  // Function to show the channel list (for use in VideoPlayer shortcut)
-  const showChannelList = () => setIsChannelListVisible(true);
-
-  const handleNextChannel = () => {
-    if (!channels.length || !selectedChannel) return;
-    const currentIndex = channels.findIndex(
-      (ch) => ch.id === selectedChannel.id
-    );
-    const nextIndex = (currentIndex + 1) % channels.length;
-    setSelectedChannel(channels[nextIndex]);
-  };
-
-  const handlePreviousChannel = () => {
-    if (!channels.length || !selectedChannel) return;
-    const currentIndex = channels.findIndex(
-      (ch) => ch.id === selectedChannel.id
-    );
-    const prevIndex = (currentIndex - 1 + channels.length) % channels.length;
-    setSelectedChannel(channels[prevIndex]);
-  };
-
-  // Use the keyboard shortcuts hook
   useKeyboardShortcuts({
     onNextChannel: handleNextChannel,
     onPreviousChannel: handlePreviousChannel,
     onToggleChannelList: toggleChannelList,
-    onToggleDarkMode: () => setDarkMode(!darkMode),
+    onToggleDarkMode: () => setDarkMode((d) => !d),
   });
 
-  if (isLoading) {
+  useEffect(() => {
+    function handleKeyDown(e) {
+      if (
+        e.target.tagName === "INPUT" ||
+        e.target.tagName === "TEXTAREA" ||
+        e.target.tagName === "SELECT"
+      ) {
+        return;
+      }
+      if (e.key === "?" || (e.shiftKey && e.key === "/")) {
+        setShowShortcutModal((prev) => !prev);
+      } else if (e.key === "Escape") {
+        setShowShortcutModal(false);
+        setShowPlaylistModal(false);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
+  if (isLoading && channels.length === 0) {
     return (
       <ErrorBoundary>
         <div className="app">
-          <LoadingSpinner message="Loading IPTV channels..." size="large" />
+          <LoadingSpinner message="Loading channel directory..." size="large" />
         </div>
       </ErrorBoundary>
     );
   }
 
-  if (error) {
+  if (error && channels.length === 0) {
     return (
       <ErrorBoundary>
         <div className="app">
           <div className="error-container">
-            <div className="error-icon">📡</div>
-            <h1>Connection Error</h1>
+            <h1>Unable to load playlist</h1>
             <p>{error}</p>
-            <button className="retry-button" onClick={handleRetry}>
+            <button
+              className="btn-primary"
+              onClick={() =>
+                loadPlaylistUrl(
+                  CURATED_PLAYLISTS[0].url,
+                  CURATED_PLAYLISTS[0].name
+                )
+              }
+            >
               Try Again
             </button>
           </div>
@@ -359,53 +436,69 @@ function App() {
     );
   }
 
+  const parsedSelectedUrl = selectedChannel
+    ? safeParseUrl(selectedChannel.url)
+    : null;
+
   return (
     <ErrorBoundary>
       <div className={`app ${darkMode ? "dark-mode" : ""}`}>
+        {/* 3-Zone Top Bar */}
         <header className="app-header">
-          <div className="header-left">
+          <div className="header-brand-zone">
             <button
-              className="icon-button"
+              className="icon-btn"
               onClick={toggleChannelList}
-              title="Toggle Channel List"
+              title={
+                isChannelListVisible
+                  ? "Hide channel sidebar (C)"
+                  : "Show channel sidebar (C)"
+              }
+              aria-label="Toggle channel sidebar"
+              aria-expanded={isChannelListVisible}
             >
-              <Menu size={24} />
+              {isChannelListVisible ? (
+                <PanelLeftClose size={18} />
+              ) : (
+                <PanelLeft size={18} />
+              )}
             </button>
-            <h1>📺 IPTV Viewer</h1>
-            <span className="channel-count">
-              {channels.length} channels available
+            <span className="brand-wordmark">SignalTV</span>
+          </div>
+
+          <div className="header-context-zone">
+            <span className="playlist-summary">
+              {activePlaylistName}
+              <span aria-hidden="true"> · </span>
+              <span className="tabular-nums">
+                {channels.length.toLocaleString()} channels
+              </span>
             </span>
           </div>
-          <div className="header-right">
+
+          <div className="header-actions-zone">
             <button
-              className="icon-button"
+              className="icon-btn"
               onClick={() => setShowShortcutModal(true)}
-              title="Keyboard Shortcuts (Shift + / or ?)"
+              title="Keyboard shortcuts (?)"
+              aria-label="Keyboard shortcuts"
             >
-              ?
+              <Keyboard size={17} />
             </button>
             <button
-              className="debug-toggle-button"
-              onClick={() => setShowDebugInfo(!showDebugInfo)}
-              title="Toggle debug information"
+              className="icon-btn"
+              onClick={() => setDarkMode((d) => !d)}
+              title={darkMode ? "Switch to Light Mode (D)" : "Switch to Dark Mode (D)"}
+              aria-label="Toggle color theme"
             >
-              <Settings size={16} />
-              Debug
+              {darkMode ? <Sun size={17} /> : <Moon size={17} />}
             </button>
             <button
-              className="toggle-channels-button"
-              onClick={() => setDarkMode(!darkMode)}
-              title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
-            >
-              {darkMode ? <Sun size={24} /> : <Moon size={24} />}
-            </button>
-            <button
-              className="debug-toggle-button"
+              className="btn-primary btn-sm"
               onClick={() => setShowPlaylistModal(true)}
-              title="Upload or enter playlist URL"
             >
-              <Upload size={24} />
-              Playlist
+              <FolderOpen size={15} />
+              <span>Playlists</span>
             </button>
           </div>
         </header>
@@ -415,119 +508,11 @@ function App() {
             isChannelListVisible ? "with-sidebar" : "full-width"
           }`}
         >
-          {/* Playlist Upload/URL Modal */}
-          {showPlaylistModal && (
-            <div
-              className="modal-overlay"
-              onClick={() => setShowPlaylistModal(false)}
-            >
-              <div className="modal" onClick={(e) => e.stopPropagation()}>
-                <button
-                  className="modal-close"
-                  onClick={() => setShowPlaylistModal(false)}
-                  title="Close"
-                >
-                  ✕
-                </button>
-                <div className="modal-content">
-                  <h2>Load Playlist</h2>
-                  <button
-                    style={{
-                      width: "100%",
-                      padding: 8,
-                      marginBottom: 12,
-                      background: "#3366cc",
-                      color: "#fff",
-                      border: "none",
-                      borderRadius: 6,
-                      cursor: "pointer",
-                    }}
-                    onClick={handleLoadDefaultPlaylist}
-                    title="Load the default system playlist"
-                  >
-                    Load Default Playlist
-                  </button>
-                  <form
-                    onSubmit={handleCustomUrlLoad}
-                    style={{ marginBottom: 16 }}
-                  >
-                    <input
-                      type="url"
-                      placeholder="Enter playlist URL..."
-                      value={customUrl}
-                      onChange={(e) => setCustomUrl(e.target.value)}
-                      style={{ width: "100%", marginBottom: 8, padding: 8 }}
-                    />
-                    <button type="submit" style={{ width: "100%", padding: 8 }}>
-                      Load from URL
-                    </button>
-                  </form>
-                  {playlistHistory.length > 0 && (
-                    <div style={{ marginBottom: 16 }}>
-                      <h4>Saved URLs</h4>
-                      <ul style={{ paddingLeft: 0, listStyle: "none" }}>
-                        {playlistHistory.map((url) => (
-                          <li
-                            key={url}
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              marginBottom: 4,
-                            }}
-                          >
-                            <span
-                              style={{
-                                flex: 1,
-                                wordBreak: "break-all",
-                                fontSize: "0.95em",
-                              }}
-                            >
-                              {url}
-                            </span>
-                            <button
-                              style={{ marginLeft: 8 }}
-                              onClick={() => handleCustomUrlLoad(null, url)}
-                            >
-                              Load
-                            </button>
-                            <button
-                              style={{ marginLeft: 4 }}
-                              onClick={() =>
-                                setPlaylistHistory((prev) =>
-                                  prev.filter((u) => u !== url)
-                                )
-                              }
-                            >
-                              Delete
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  <div style={{ margin: "16px 0", textAlign: "center" }}>
-                    or
-                  </div>
-                  <input
-                    type="file"
-                    accept=".m3u,.txt"
-                    onChange={handleFileUpload}
-                    style={{ marginBottom: 8 }}
-                  />
-                  {uploadError && (
-                    <div style={{ color: "red", marginTop: 8 }}>
-                      {uploadError}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
           {isChannelListVisible && (
-            <aside className="sidebar">
+            <aside className="sidebar" aria-label="Channel directory">
               <ChannelList
                 channels={channels}
+                epgUrl={epgUrl}
                 selectedChannel={selectedChannel}
                 onChannelSelect={handleChannelSelect}
                 onClose={() => setIsChannelListVisible(false)}
@@ -536,114 +521,348 @@ function App() {
           )}
 
           <section className="content">
-            <ContinueWatching
-              onChannelSelect={handleChannelSelect}
-              channels={channels}
-            />
             <VideoPlayer
               channel={selectedChannel}
+              epgUrl={epgUrl}
               onError={handleVideoError}
               onRemoveChannel={handleRemoveChannel}
-              onTimeout={handleStreamTimeout}
+              onTimeout={handleNextChannel}
+              onNextChannel={handleNextChannel}
+              onPreviousChannel={handlePreviousChannel}
               channels={channels}
               onChannelSelect={handleChannelSelect}
               onShowChannelList={showChannelList}
-              onShowShortcuts={() => setShowShortcutModal(true)}
+              showInspector={showInspector}
+              onToggleInspector={() => setShowInspector((v) => !v)}
             />
 
-            {showDebugInfo && selectedChannel && (
-              <div className="debug-panel">
-                <h3>🔧 Debug Information</h3>
-                <div className="debug-info">
-                  <div className="debug-item">
-                    <strong>Channel:</strong> {selectedChannel.title}
+            {showInspector && selectedChannel && (
+              <div className="stream-inspector">
+                <div className="inspector-grid">
+                  <div>
+                    <span className="inspector-label">Channel</span>
+                    <span className="inspector-value">
+                      {selectedChannel.title}
+                    </span>
                   </div>
-                  <div className="debug-item">
-                    <strong>Group:</strong> {selectedChannel.group}
+                  <div>
+                    <span className="inspector-label">Category</span>
+                    <span className="inspector-value">
+                      {selectedChannel.group || "Uncategorized"}
+                    </span>
                   </div>
-                  <div className="debug-item">
-                    <strong>URL:</strong>
-                    <span className="url-display">{selectedChannel.url}</span>
+                  <div>
+                    <span className="inspector-label">Protocol</span>
+                    <span className="inspector-value mono">
+                      {parsedSelectedUrl?.protocol?.replace(":", "") || "—"}
+                    </span>
                   </div>
-                  <div className="debug-item">
-                    <strong>Protocol:</strong>{" "}
-                    {new URL(selectedChannel.url).protocol}
+                  <div>
+                    <span className="inspector-label">Host</span>
+                    <span className="inspector-value mono">
+                      {parsedSelectedUrl?.hostname || "—"}
+                    </span>
                   </div>
-                  <div className="debug-item">
-                    <strong>Host:</strong>{" "}
-                    {new URL(selectedChannel.url).hostname}
-                  </div>
-                  {selectedChannel.country && (
-                    <div className="debug-item">
-                      <strong>Country:</strong> {selectedChannel.country}
-                    </div>
-                  )}
-                  {selectedChannel.language && (
-                    <div className="debug-item">
-                      <strong>Language:</strong> {selectedChannel.language}
-                    </div>
-                  )}
+                </div>
+                <div className="inspector-url-row">
+                  <code className="inspector-url">{selectedChannel.url}</code>
+                  <button
+                    className="btn-secondary btn-sm"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(
+                          selectedChannel.url
+                        );
+                        setCopiedInspectorUrl(true);
+                        setTimeout(() => setCopiedInspectorUrl(false), 1800);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                  >
+                    {copiedInspectorUrl ? (
+                      <Check size={13} />
+                    ) : (
+                      <Copy size={13} />
+                    )}
+                    <span>{copiedInspectorUrl ? "Copied" : "Copy"}</span>
+                  </button>
                 </div>
               </div>
             )}
+
+            <ContinueWatching
+              onChannelSelect={handleChannelSelect}
+              selectedChannel={selectedChannel}
+              channels={channels}
+            />
           </section>
         </main>
 
-        {showShortcutToast && (
-          <div className="shortcut-toast">
-            Press <b>Shift + /</b> or <b>?</b> for keyboard shortcuts
+        {/* Playlist Manager Modal */}
+        {showPlaylistModal && (
+          <div
+            className="modal-overlay"
+            onClick={() => setShowPlaylistModal(false)}
+          >
+            <div
+              className="modal playlist-modal"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="playlist-modal-title"
+            >
+              <div className="modal-header">
+                <h2 id="playlist-modal-title">Playlists</h2>
+                <button
+                  className="icon-btn"
+                  onClick={() => setShowPlaylistModal(false)}
+                  aria-label="Close playlists modal"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="modal-tabs" role="tablist">
+                <button
+                  role="tab"
+                  aria-selected={playlistTab === "presets"}
+                  className={`modal-tab ${
+                    playlistTab === "presets" ? "active" : ""
+                  }`}
+                  onClick={() => setPlaylistTab("presets")}
+                >
+                  Curated Presets
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={playlistTab === "url"}
+                  className={`modal-tab ${
+                    playlistTab === "url" ? "active" : ""
+                  }`}
+                  onClick={() => setPlaylistTab("url")}
+                >
+                  <Link size={14} />
+                  <span>From URL</span>
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={playlistTab === "file"}
+                  className={`modal-tab ${
+                    playlistTab === "file" ? "active" : ""
+                  }`}
+                  onClick={() => setPlaylistTab("file")}
+                >
+                  <FileText size={14} />
+                  <span>File / Paste</span>
+                </button>
+              </div>
+
+              <div className="modal-body">
+                {playlistTab === "presets" && (
+                  <div className="presets-grid">
+                    {CURATED_PLAYLISTS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        className={`preset-card ${
+                          activePlaylistName === preset.name ? "active" : ""
+                        }`}
+                        onClick={() => loadPlaylistUrl(preset.url, preset.name)}
+                        disabled={isLoading}
+                      >
+                        <div className="preset-name">{preset.name}</div>
+                        <div className="preset-desc">{preset.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {playlistTab === "url" && (
+                  <div className="playlist-url-panel">
+                    <form onSubmit={handleCustomUrlLoad} className="url-form">
+                      <input
+                        type="url"
+                        placeholder="https://example.com/playlist.m3u"
+                        value={customUrl}
+                        onChange={(e) => setCustomUrl(e.target.value)}
+                        required
+                      />
+                      <button
+                        type="submit"
+                        className="btn-primary"
+                        disabled={isLoading}
+                      >
+                        {isLoading ? "Loading..." : "Load Playlist"}
+                      </button>
+                    </form>
+
+                    {playlistHistory.length > 0 && (
+                      <div className="saved-urls">
+                        <h3>Recent URLs</h3>
+                        <ul>
+                          {playlistHistory.map((url) => (
+                            <li key={url}>
+                              <span title={url}>{url}</span>
+                              <div className="saved-url-actions">
+                                <button
+                                  className="btn-secondary btn-sm"
+                                  onClick={() => handleCustomUrlLoad(null, url)}
+                                >
+                                  Load
+                                </button>
+                                <button
+                                  className="icon-btn"
+                                  title="Remove from history"
+                                  aria-label="Remove URL"
+                                  onClick={() =>
+                                    setPlaylistHistory((prev) =>
+                                      prev.filter((u) => u !== url)
+                                    )
+                                  }
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {playlistTab === "file" && (
+                  <div className="playlist-file-panel">
+                    <label className="file-dropzone">
+                      <Upload size={20} />
+                      <span>Choose an .m3u, .m3u8, or .txt playlist file</span>
+                      <input
+                        type="file"
+                        accept=".m3u,.m3u8,.txt"
+                        onChange={handleFileUpload}
+                        hidden
+                      />
+                    </label>
+
+                    <div className="divider-label">or paste M3U contents</div>
+
+                    <form onSubmit={handlePasteM3U} className="paste-form">
+                      <textarea
+                        rows={5}
+                        placeholder={"#EXTM3U\n#EXTINF:-1 group-title=\"News\",Channel Name\nhttps://example.com/stream.m3u8"}
+                        value={pastedM3U}
+                        onChange={(e) => setPastedM3U(e.target.value)}
+                      />
+                      <button
+                        type="submit"
+                        className="btn-primary"
+                        disabled={!pastedM3U.trim()}
+                      >
+                        Parse & Load Channels
+                      </button>
+                    </form>
+                  </div>
+                )}
+
+                {uploadError && (
+                  <div className="modal-error" role="alert">
+                    {uploadError}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         )}
+
+        {/* Keyboard Shortcuts Modal */}
         {showShortcutModal && (
           <div
-            className="shortcut-modal-overlay"
+            className="modal-overlay"
             onClick={() => setShowShortcutModal(false)}
           >
             <div
-              className="shortcut-modal"
+              className="modal shortcuts-modal"
               onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="shortcuts-modal-title"
             >
-              <h2>Keyboard Shortcuts</h2>
-              <ul>
-                <li>
-                  <b>← / →</b>: Previous/Next Channel
-                </li>
-                <li>
-                  <b>Space</b>: Play/Pause
-                </li>
-                <li>
-                  <b>F</b>: Fullscreen
-                </li>
-                <li>
-                  <b>M</b>: Mute/Unmute
-                </li>
-                <li>
-                  <b>↑ / ↓</b>: Volume Up/Down
-                </li>
-                <li>
-                  <b>C</b>: Toggle Channel List
-                </li>
-                <li>
-                  <b>D</b>: Toggle Dark Mode
-                </li>
-                <li>
-                  <b>?</b>: Show this help
-                </li>
-                <li>
-                  <b>Esc</b>: Close modals/fullscreen
-                </li>
-              </ul>
-              <button
-                className="close-modal"
-                onClick={() => setShowShortcutModal(false)}
-              >
-                Close
-              </button>
+              <div className="modal-header">
+                <h2 id="shortcuts-modal-title">Keyboard Shortcuts</h2>
+                <button
+                  className="icon-btn"
+                  onClick={() => setShowShortcutModal(false)}
+                  aria-label="Close shortcuts modal"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="modal-body">
+                <div className="shortcuts-list">
+                  <div className="shortcut-row">
+                    <span>Play / Pause</span>
+                    <kbd>Space</kbd>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>Previous / Next Channel</span>
+                    <span>
+                      <kbd>←</kbd> <kbd>→</kbd>
+                    </span>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>Volume Up / Down</span>
+                    <span>
+                      <kbd>↑</kbd> <kbd>↓</kbd>
+                    </span>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>Mute / Unmute</span>
+                    <kbd>M</kbd>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>Fullscreen</span>
+                    <kbd>F</kbd>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>Focus Channel Search</span>
+                    <kbd>/</kbd>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>Toggle Channel Sidebar</span>
+                    <kbd>C</kbd>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>Toggle Light / Dark Mode</span>
+                    <kbd>D</kbd>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>Fullscreen Quick Search</span>
+                    <span>
+                      <kbd>S</kbd> + <kbd>Enter</kbd>
+                    </span>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>Fullscreen Channel Guide</span>
+                    <span>
+                      <kbd>L</kbd> + <kbd>Enter</kbd>
+                    </span>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         )}
       </div>
     </ErrorBoundary>
+  );
+}
+
+function App() {
+  return (
+    <WatchStateProvider>
+      <AppContent />
+    </WatchStateProvider>
   );
 }
 

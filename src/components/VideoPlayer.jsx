@@ -1,10 +1,38 @@
-import { useReducer, useEffect, useCallback, useRef } from "react";
+import React, {
+  useReducer,
+  useEffect,
+  useCallback,
+  useRef,
+  useState,
+} from "react";
 import ReactPlayer from "react-player";
-import React from "react";
+import {
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+  Maximize,
+  Minimize,
+  PictureInPicture2,
+  Scaling,
+  Info,
+  Copy,
+  Check,
+  Tv,
+  AlertCircle,
+  RefreshCw,
+  Search,
+  ListVideo,
+  X,
+  EyeOff,
+} from "lucide-react";
 import "./VideoPlayer.css";
 import ChannelList from "./ChannelList";
 import { getErrorDetails, classifyError } from "../utils/errorHandler";
 import { useContinueWatching } from "../hooks/useContinueWatching";
+import { useWatchState } from "../hooks/useWatchState";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 
 const initialState = {
@@ -28,7 +56,22 @@ function playerReducer(state, action) {
         errorDetails: null,
       };
     case "SET_PLAYING":
-      return { ...state, isLoading: false, isPlaying: true };
+      return {
+        ...state,
+        isLoading: false,
+        hasError: false,
+        isPlaying: true,
+      };
+    case "SET_PAUSED":
+      return {
+        ...state,
+        isPlaying: false,
+      };
+    case "SET_RESUMED":
+      return {
+        ...state,
+        isPlaying: true,
+      };
     case "SET_BUFFERING":
       return { ...state, isLoading: true };
     case "SET_BUFFER_END":
@@ -54,53 +97,133 @@ function playerReducer(state, action) {
   }
 }
 
+const isEmbedPlatform = (url) => {
+  if (!url) return false;
+  return /(youtube\.com|youtu\.be|vimeo\.com|twitch\.tv|dailymotion\.com|soundcloud\.com|facebook\.com|streamable\.com|wistia\.com|mixcloud\.com)/i.test(
+    url
+  );
+};
+
+const validateChannel = (channel) => {
+  if (!channel) return { valid: false, reason: "No channel provided" };
+  if (!channel.url) return { valid: false, reason: "No URL provided" };
+  const url = channel.url.trim();
+  if (!url) return { valid: false, reason: "Empty URL" };
+  try {
+    const urlObj = new URL(url);
+    const supportedProtocols = ["http:", "https:", "rtmp:", "rtmps:"];
+    if (!supportedProtocols.includes(urlObj.protocol)) {
+      return {
+        valid: false,
+        reason: `Unsupported protocol: ${urlObj.protocol}`,
+      };
+    }
+    return { valid: true, reason: "URL appears valid" };
+  } catch {
+    return { valid: false, reason: "Invalid URL format" };
+  }
+};
+
 const VideoPlayer = ({
   channel,
+  epgUrl,
   onError,
   onTimeout,
+  onNextChannel,
+  onPreviousChannel,
   channels = [],
   onChannelSelect,
   onShowChannelList,
+  showInspector,
+  onToggleInspector,
 }) => {
   const [state, dispatch] = useReducer(playerReducer, initialState);
   const { addToContinueWatching, updateLastPosition } = useContinueWatching();
-  const [showControls, setShowControls] = React.useState(false);
+  const { markChannelDead, markChannelAlive, hideChannel } = useWatchState();
+
   const videoRef = useRef(null);
   const videoWrapperRef = useRef(null);
-  const [isFullscreen, setIsFullscreen] = React.useState(false);
-  const [isMuted, setIsMuted] = React.useState(false);
-  const [volume, setVolume] = React.useState(1);
-  const copyTimeoutRef = useRef();
-  const timeoutRef = useRef();
-  const errorTimeoutRef = useRef();
-  const [showSearchBar, setShowSearchBar] = React.useState(false);
-  const [searchValue, setSearchValue] = React.useState("");
-  const [searchResults, setSearchResults] = React.useState([]);
-  const searchInputRef = React.useRef(null);
-  const bufferRef = React.useRef("");
-  const [highlightedIndex, setHighlightedIndex] = React.useState(0);
-  const [showChannelListOverlay, setShowChannelListOverlay] =
-    React.useState(false);
-  const [showChannelInfoOverlay, setShowChannelInfoOverlay] =
-    React.useState(false);
-  const channelInfoTimeoutRef = React.useRef();
-  const searchItemRefs = React.useRef([]); // Refs for search result items
-  const channelListSearchInputRef = React.useRef(null);
-  const [fsKeyListenerActive, setFsKeyListenerActive] = React.useState(false);
-  const [showFsShortcutModal, setShowFsShortcutModal] = React.useState(false);
-  const fsKeyDivRef = React.useRef(null);
+  const timeoutRef = useRef(null);
+  const errorTimeoutRef = useRef(null);
+  const controlsHideTimerRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const searchItemRefs = useRef([]);
+  const channelListSearchInputRef = useRef(null);
+  const bufferRef = useRef("");
+  const hlsCleanupRef = useRef(null);
+
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [fitMode, setFitMode] = useState("contain"); // 'contain' | 'cover'
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [hlsLevels, setHlsLevels] = useState([]);
+  const [selectedLevel, setSelectedLevel] = useState(-1);
+  const [audioTracks, setAudioTracks] = useState([]);
+  const [selectedAudioTrack, setSelectedAudioTrack] = useState(0);
+  const [subtitleTracks, setSubtitleTracks] = useState([]);
+  const [selectedSubtitleTrack, setSelectedSubtitleTrack] = useState(-1);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
+
+  const [showSearchBar, setShowSearchBar] = useState(false);
+  const [searchValue, setSearchValue] = useState("");
+  const [searchResults, setSearchResults] = useState([]);
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [showChannelListOverlay, setShowChannelListOverlay] = useState(false);
+  const [showChannelInfoOverlay, setShowChannelInfoOverlay] = useState(false);
+  const channelInfoTimeoutRef = useRef(null);
 
   const handleError = useCallback(
-    (error) => {
-      console.error("Video player error:", error);
-      console.error("Channel URL:", channel?.url);
-      console.error("Error details:", {
-        message: error?.message,
-        code: error?.code,
-        type: error?.type,
+    (error, data, hlsInstance, hlsGlobal) => {
+      if (error?.name === "NotAllowedError") {
+        setIsMuted(true);
+        const internal = videoRef.current?.getInternalPlayer();
+        if (internal && typeof internal.play === "function") {
+          internal.muted = true;
+          internal.play().catch(() => {});
+        }
+        return;
+      }
+
+      if (error === "hlsError" && data) {
+        if (!data.fatal) {
+          return;
+        }
+        if (
+          hlsInstance &&
+          hlsGlobal &&
+          data.type === hlsGlobal.ErrorTypes?.MEDIA_ERROR
+        ) {
+          hlsInstance.recoverMediaError();
+          return;
+        }
+      }
+
+      const normalizedError =
+        error === "hlsError" && data
+          ? {
+              message: `HLS ${data.type || "stream"} error: ${
+                data.details || "manifest or segment failed to load"
+              }${data.response?.code ? ` (HTTP ${data.response.code})` : ""}`,
+              code: data.details || data.type || "HLS_ERROR",
+              type: data.type || "STREAM_ERROR",
+            }
+          : typeof error === "string"
+            ? { message: error, code: error, type: "STREAM_ERROR" }
+            : {
+                message: error?.message || "Stream playback error",
+                code: error?.code || error?.name || "STREAM_ERROR",
+                type: error?.type || "STREAM_ERROR",
+              };
+
+      console.warn("Video player warning:", normalizedError.message, {
+        url: channel?.url,
+        code: normalizedError.code,
+        type: normalizedError.type,
       });
 
-      const errorType = classifyError(error);
+      const errorType = classifyError(normalizedError);
       const errorInfo = getErrorDetails(errorType);
 
       dispatch({
@@ -109,26 +232,35 @@ const VideoPlayer = ({
           ...errorInfo,
           url: channel?.url,
           timestamp: new Date().toISOString(),
-          originalError: error,
+          originalError: normalizedError,
         },
       });
 
+      if (channel?.id) {
+        markChannelDead(channel.id);
+      }
+
       if (onError) {
-        onError(error);
+        onError(normalizedError);
       }
     },
-    [channel, onError]
+    [channel, onError, markChannelDead]
   );
 
+  // Reset player state when channel changes
   useEffect(() => {
+    hlsCleanupRef.current?.();
+    hlsCleanupRef.current = null;
+    setLogoFailed(false);
+    setHlsLevels([]);
+    setSelectedLevel(-1);
+    setAudioTracks([]);
+    setSelectedAudioTrack(0);
+    setSubtitleTracks([]);
+    setSelectedSubtitleTrack(-1);
+
     if (channel) {
       const validation = validateChannel(channel);
-      console.log("Channel validation:", validation);
-      console.log("Channel details:", {
-        title: channel.title,
-        url: channel.url,
-        group: channel.group,
-      });
       if (!validation.valid) {
         handleError({
           message: validation.reason,
@@ -139,68 +271,183 @@ const VideoPlayer = ({
       }
       dispatch({ type: "SET_LOADING" });
     }
+
+    return () => {
+      hlsCleanupRef.current?.();
+      hlsCleanupRef.current = null;
+    };
   }, [channel, handleError]);
 
-  const handleReady = () => {
+  const syncHlsTracks = useCallback((hls) => {
+    if (!hls) return;
+
+    if (Array.isArray(hls.levels) && hls.levels.length > 0) {
+      const levels = hls.levels.map((lvl, idx) => ({
+        index: idx,
+        height: lvl.height,
+        bitrate: lvl.bitrate,
+        label: lvl.height
+          ? `${lvl.height}p`
+          : `${Math.round((lvl.bitrate || 0) / 1000)}k`,
+      }));
+      setHlsLevels(levels);
+      setSelectedLevel(hls.currentLevel ?? -1);
+    } else {
+      setHlsLevels([]);
+    }
+
+    if (Array.isArray(hls.audioTracks) && hls.audioTracks.length > 0) {
+      setAudioTracks(
+        hls.audioTracks.map((track, idx) => ({
+          index: idx,
+          label: track.name || track.lang || `Audio ${idx + 1}`,
+        }))
+      );
+      setSelectedAudioTrack(
+        typeof hls.audioTrack === "number" && hls.audioTrack >= 0
+          ? hls.audioTrack
+          : 0
+      );
+    } else {
+      setAudioTracks([]);
+    }
+
+    if (Array.isArray(hls.subtitleTracks) && hls.subtitleTracks.length > 0) {
+      setSubtitleTracks(
+        hls.subtitleTracks.map((track, idx) => ({
+          index: idx,
+          label: track.name || track.lang || `CC ${idx + 1}`,
+        }))
+      );
+      setSelectedSubtitleTrack(
+        typeof hls.subtitleTrack === "number" ? hls.subtitleTrack : -1
+      );
+    } else {
+      setSubtitleTracks([]);
+    }
+  }, []);
+
+  const handleReady = useCallback(() => {
     dispatch({ type: "SET_PLAYING" });
+    if (channel?.id) {
+      markChannelAlive(channel.id);
+    }
+    const hls = videoRef.current?.getInternalPlayer("hls");
+    if (hls) {
+      syncHlsTracks(hls);
+      hlsCleanupRef.current?.();
+      if (typeof hls.on === "function" && typeof hls.off === "function") {
+        const onTracksUpdated = () => syncHlsTracks(hls);
+        hls.on("hlsLevelsUpdated", onTracksUpdated);
+        hls.on("hlsAudioTracksUpdated", onTracksUpdated);
+        hls.on("hlsSubtitleTracksUpdated", onTracksUpdated);
+        hlsCleanupRef.current = () => {
+          hls.off("hlsLevelsUpdated", onTracksUpdated);
+          hls.off("hlsAudioTracksUpdated", onTracksUpdated);
+          hls.off("hlsSubtitleTracksUpdated", onTracksUpdated);
+        };
+      }
+    } else {
+      setHlsLevels([]);
+      setAudioTracks([]);
+      setSubtitleTracks([]);
+    }
+  }, [channel, markChannelAlive, syncHlsTracks]);
+
+  const handleQualityChange = (levelIndex) => {
+    const idx = Number(levelIndex);
+    setSelectedLevel(idx);
+    const hls = videoRef.current?.getInternalPlayer("hls");
+    if (hls) {
+      hls.currentLevel = idx;
+    }
   };
 
-  const handleBuffer = () => {
+  const handleAudioTrackChange = (trackIndex) => {
+    const idx = Number(trackIndex);
+    setSelectedAudioTrack(idx);
+    const hls = videoRef.current?.getInternalPlayer("hls");
+    if (hls) {
+      hls.audioTrack = idx;
+    }
+  };
+
+  const handleSubtitleTrackChange = (trackIndex) => {
+    const idx = Number(trackIndex);
+    setSelectedSubtitleTrack(idx);
+    const hls = videoRef.current?.getInternalPlayer("hls");
+    if (hls) {
+      hls.subtitleTrack = idx;
+      hls.subtitleDisplay = idx >= 0;
+    }
+  };
+
+  const handleBuffer = useCallback(() => {
     dispatch({ type: "SET_BUFFERING" });
-  };
+  }, []);
 
-  const handleBufferEnd = () => {
+  const handleBufferEnd = useCallback(() => {
     dispatch({ type: "SET_BUFFER_END" });
-  };
+  }, []);
 
-  const validateChannel = (channel) => {
-    if (!channel) return { valid: false, reason: "No channel provided" };
-    if (!channel.url) return { valid: false, reason: "No URL provided" };
-    const url = channel.url.trim();
-    if (!url) return { valid: false, reason: "Empty URL" };
-    try {
-      new URL(url);
-    } catch {
-      return { valid: false, reason: "Invalid URL format" };
+  // Auto-hide controls after inactivity while playing
+  const bumpControlsVisibility = useCallback(() => {
+    setControlsVisible(true);
+    if (controlsHideTimerRef.current) {
+      clearTimeout(controlsHideTimerRef.current);
     }
-    const supportedProtocols = ["http:", "https:", "rtmp:", "rtmps:"];
-    const urlObj = new URL(url);
-    if (!supportedProtocols.includes(urlObj.protocol)) {
-      return {
-        valid: false,
-        reason: `Unsupported protocol: ${urlObj.protocol}`,
-      };
-    }
-    return { valid: true, reason: "URL appears valid" };
-  };
+    controlsHideTimerRef.current = setTimeout(() => {
+      if (state.isPlaying && !state.hasError) {
+        setControlsVisible(false);
+      }
+    }, 3000);
+  }, [state.isPlaying, state.hasError]);
 
-  // Fullscreen handlers
   useEffect(() => {
-    const handleKeyDown = (e) => {
-      if ((e.key === "f" || e.key === "F") && !isFullscreen) {
-        if (videoWrapperRef.current) {
-          if (videoWrapperRef.current.requestFullscreen) {
-            videoWrapperRef.current.requestFullscreen();
-          } else if (videoWrapperRef.current.webkitRequestFullscreen) {
-            videoWrapperRef.current.webkitRequestFullscreen();
-          } else if (videoWrapperRef.current.mozRequestFullScreen) {
-            videoWrapperRef.current.mozRequestFullScreen();
-          } else if (videoWrapperRef.current.msRequestFullscreen) {
-            videoWrapperRef.current.msRequestFullscreen();
-          }
-        }
-      } else if (e.key === "Escape" && isFullscreen) {
-        if (document.fullscreenElement) {
-          document.exitFullscreen();
-        } else if (document.webkitFullscreenElement) {
-          document.webkitExitFullscreen();
-        } else if (document.mozFullScreenElement) {
-          document.mozCancelFullScreen();
-        } else if (document.msFullscreenElement) {
-          document.msExitFullscreen();
-        }
+    return () => {
+      if (controlsHideTimerRef.current) {
+        clearTimeout(controlsHideTimerRef.current);
       }
     };
+  }, []);
+
+  // Stream loading timeout (15s)
+  useEffect(() => {
+    if (channel && state.isLoading && !state.hasError) {
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+      timeoutRef.current = setTimeout(() => {
+        if (channel?.id) {
+          markChannelDead(channel.id);
+        }
+        if (onTimeout) {
+          onTimeout();
+        }
+      }, 15000);
+    }
+    return () => {
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    };
+  }, [channel, state.isLoading, state.hasError, onTimeout, markChannelDead]);
+
+  // Error auto-advance timeout (5s)
+  useEffect(() => {
+    if (state.hasError) {
+      if (errorTimeoutRef.current) clearTimeout(errorTimeoutRef.current);
+      errorTimeoutRef.current = setTimeout(() => {
+        if (onTimeout) {
+          onTimeout();
+        }
+      }, 5000);
+    } else if (errorTimeoutRef.current) {
+      clearTimeout(errorTimeoutRef.current);
+    }
+    return () => {
+      if (errorTimeoutRef.current) clearTimeout(errorTimeoutRef.current);
+    };
+  }, [state.hasError, onTimeout, channel]);
+
+  // Track fullscreen state
+  useEffect(() => {
     const handleFullscreenChange = () => {
       const fsElement =
         document.fullscreenElement ||
@@ -209,13 +456,11 @@ const VideoPlayer = ({
         document.msFullscreenElement;
       setIsFullscreen(!!fsElement);
     };
-    document.addEventListener("keydown", handleKeyDown);
     document.addEventListener("fullscreenchange", handleFullscreenChange);
     document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
     document.addEventListener("mozfullscreenchange", handleFullscreenChange);
     document.addEventListener("MSFullscreenChange", handleFullscreenChange);
     return () => {
-      document.removeEventListener("keydown", handleKeyDown);
       document.removeEventListener("fullscreenchange", handleFullscreenChange);
       document.removeEventListener(
         "webkitfullscreenchange",
@@ -230,55 +475,33 @@ const VideoPlayer = ({
         handleFullscreenChange
       );
     };
-  }, [isFullscreen]);
-
-  // Cleanup for copy-to-clipboard timeout
-  useEffect(() => {
-    return () => {
-      if (copyTimeoutRef.current) {
-        clearTimeout(copyTimeoutRef.current);
-      }
-    };
   }, []);
 
+  // Channel info toast when switching in fullscreen
   useEffect(() => {
-    if (channel && state.isLoading && !state.hasError) {
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
-      timeoutRef.current = setTimeout(() => {
-        if (state.isLoading && !state.hasError && onTimeout) {
-          onTimeout();
-        }
-      }, 15000);
-    }
-    return () => {
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    };
-  }, [channel, state.isLoading, state.hasError]);
-
-  // 4-second error timeout
-  useEffect(() => {
-    if (state.hasError) {
-      if (errorTimeoutRef.current) clearTimeout(errorTimeoutRef.current);
-      errorTimeoutRef.current = setTimeout(() => {
-        if (state.hasError && onTimeout) {
-          onTimeout();
-        }
+    if (channel) {
+      setShowChannelInfoOverlay(true);
+      if (channelInfoTimeoutRef.current) {
+        clearTimeout(channelInfoTimeoutRef.current);
+      }
+      channelInfoTimeoutRef.current = setTimeout(() => {
+        setShowChannelInfoOverlay(false);
       }, 4000);
-    } else {
-      if (errorTimeoutRef.current) clearTimeout(errorTimeoutRef.current);
     }
     return () => {
-      if (errorTimeoutRef.current) clearTimeout(errorTimeoutRef.current);
+      if (channelInfoTimeoutRef.current) {
+        clearTimeout(channelInfoTimeoutRef.current);
+      }
     };
-  }, [state.hasError, onTimeout, channel]);
+  }, [channel]);
 
-  // Update search results and reset highlight on value change
-  React.useEffect(() => {
+  // Search overlay filtering
+  useEffect(() => {
     if (showSearchBar && searchValue.trim()) {
-      // Only match channels that start with the search value (case-insensitive)
-      const filtered = channels.filter((ch) =>
-        ch.title.toLowerCase().startsWith(searchValue.toLowerCase())
-      );
+      const q = searchValue.toLowerCase();
+      const filtered = channels
+        .filter((ch) => ch.title.toLowerCase().includes(q))
+        .slice(0, 30);
       setSearchResults(filtered);
       setHighlightedIndex(0);
     } else {
@@ -287,57 +510,30 @@ const VideoPlayer = ({
     }
   }, [searchValue, showSearchBar, channels]);
 
-  // Handle keyboard navigation in the search results
-  const handleSearchInputKeyDown = (e) => {
-    if (e.key === "ArrowDown") {
-      setHighlightedIndex((i) => Math.min(i + 1, searchResults.length - 1));
-      e.preventDefault();
-    } else if (e.key === "ArrowUp") {
-      setHighlightedIndex((i) => Math.max(i - 1, 0));
-      e.preventDefault();
-    } else if (e.key === "Enter") {
-      if (searchResults.length > 0) {
-        onChannelSelect && onChannelSelect(searchResults[highlightedIndex]);
-        setShowSearchBar(false);
-        setSearchValue("");
-      }
-      e.preventDefault();
-    } else if (e.key === "Escape") {
-      setShowSearchBar(false);
-      setSearchValue("");
-    }
-  };
-
-  // Handle click on a result
-  const handleResultClick = (idx) => {
-    if (searchResults.length > 0) {
-      onChannelSelect && onChannelSelect(searchResults[idx]);
-      setShowSearchBar(false);
-      setSearchValue("");
-    }
-  };
-
-  // Focus input when search bar opens
-  React.useEffect(() => {
+  useEffect(() => {
     if (showSearchBar && searchInputRef.current) {
       searchInputRef.current.focus();
     }
   }, [showSearchBar]);
 
-  // Keyboard shortcut for search bar (word + Enter in fullscreen)
-  React.useEffect(() => {
-    const maxBufferLength = 6; // 'search'.length or 'list'.length
+  useEffect(() => {
+    if (showSearchBar && searchItemRefs.current[highlightedIndex]) {
+      searchItemRefs.current[highlightedIndex].scrollIntoView({
+        block: "nearest",
+      });
+    }
+  }, [highlightedIndex, showSearchBar, searchResults]);
+
+  useEffect(() => {
+    if (showChannelListOverlay && channelListSearchInputRef.current) {
+      channelListSearchInputRef.current.focus();
+    }
+  }, [showChannelListOverlay]);
+
+  // Fullscreen keyboard shortcuts (s+Enter search, l+Enter list)
+  useEffect(() => {
+    const maxBufferLength = 6;
     function handleSearchShortcut(e) {
-      console.log(
-        "[DEBUG] Keydown event:",
-        e.key,
-        "isFullscreen:",
-        isFullscreen,
-        "showSearchBar:",
-        showSearchBar,
-        "buffer:",
-        bufferRef.current
-      );
       if (showSearchBar) {
         if (e.key === "Escape") {
           setShowSearchBar(false);
@@ -358,21 +554,18 @@ const VideoPlayer = ({
       }
       if (e.key.length === 1 && /[a-zA-Z]/.test(e.key)) {
         bufferRef.current += e.key;
-        if (bufferRef.current.length > maxBufferLength)
+        if (bufferRef.current.length > maxBufferLength) {
           bufferRef.current = bufferRef.current.slice(-maxBufferLength);
+        }
       }
       if (e.key === "Enter") {
         const bufferLower = bufferRef.current.toLowerCase();
         if (bufferLower === "s") {
           setShowSearchBar(true);
           setSearchValue("");
-          console.log("[DEBUG] Triggered search shortcut");
         } else if (bufferLower === "l") {
           setShowChannelListOverlay(true);
           if (onShowChannelList) onShowChannelList();
-          console.log(
-            "[DEBUG] Triggered list shortcut (show channel list overlay)"
-          );
         }
         bufferRef.current = "";
       }
@@ -382,76 +575,17 @@ const VideoPlayer = ({
   }, [
     isFullscreen,
     showSearchBar,
-    setShowSearchBar,
-    setSearchValue,
-    onShowChannelList,
     showChannelListOverlay,
+    onShowChannelList,
   ]);
 
-  // Handler for selecting a channel from the overlay
-  const handleOverlayChannelSelect = (ch) => {
-    setShowChannelListOverlay(false);
-    onChannelSelect && onChannelSelect(ch);
-  };
-
-  const getProxiedUrl = (url) => {
-    if (!url) return url;
-    if (
-      url.includes("corsproxy") ||
-      url.includes("cors-anywhere") ||
-      url.includes("allorigins")
-    ) {
-      return url;
-    }
-    if (url.startsWith("http://")) {
-      const proxies = [
-        "https://corsproxy.io/?",
-        "https://api.allorigins.win/raw?url=",
-        "https://cors-anywhere.herokuapp.com/",
-      ];
-      return `${proxies[0]}${encodeURIComponent(url)}`;
-    }
-    return url;
-  };
-
-  React.useEffect(() => {
-    if (channel) {
-      setShowChannelInfoOverlay(true);
-      if (channelInfoTimeoutRef.current)
-        clearTimeout(channelInfoTimeoutRef.current);
-      channelInfoTimeoutRef.current = setTimeout(() => {
-        setShowChannelInfoOverlay(false);
-      }, 5000);
-    }
-    return () => {
-      if (channelInfoTimeoutRef.current)
-        clearTimeout(channelInfoTimeoutRef.current);
-    };
-  }, [channel]);
-
-  // Scroll highlighted search result into view
-  React.useEffect(() => {
-    if (showSearchBar && searchItemRefs.current[highlightedIndex]) {
-      searchItemRefs.current[highlightedIndex].scrollIntoView({
-        block: "nearest",
-      });
-    }
-  }, [highlightedIndex, showSearchBar, searchResults]);
-
-  React.useEffect(() => {
-    if (showChannelListOverlay && channelListSearchInputRef.current) {
-      channelListSearchInputRef.current.focus();
-    }
-  }, [showChannelListOverlay]);
-
-  // Add this new effect to handle continue watching
+  // Continue watching tracking
   useEffect(() => {
     if (channel && !state.hasError) {
       addToContinueWatching(channel);
     }
   }, [channel, state.hasError, addToContinueWatching]);
 
-  // Add this new handler for video progress
   const handleProgress = useCallback(
     ({ playedSeconds }) => {
       if (channel) {
@@ -463,53 +597,67 @@ const VideoPlayer = ({
 
   const handleToggleFullscreen = useCallback(() => {
     if (!isFullscreen) {
-      if (videoWrapperRef.current) {
-        if (videoWrapperRef.current.requestFullscreen) {
-          videoWrapperRef.current.requestFullscreen();
-        } else if (videoWrapperRef.current.webkitRequestFullscreen) {
-          videoWrapperRef.current.webkitRequestFullscreen();
-        } else if (videoWrapperRef.current.mozRequestFullScreen) {
-          videoWrapperRef.current.mozRequestFullScreen();
-        } else if (videoWrapperRef.current.msRequestFullscreen) {
-          videoWrapperRef.current.msRequestFullscreen();
-        }
-      }
+      const el = videoWrapperRef.current;
+      if (!el) return;
+      if (el.requestFullscreen) el.requestFullscreen();
+      else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+      else if (el.mozRequestFullScreen) el.mozRequestFullScreen();
+      else if (el.msRequestFullscreen) el.msRequestFullscreen();
     } else {
-      if (document.fullscreenElement) {
-        document.exitFullscreen();
-      } else if (document.webkitFullscreenElement) {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else if (document.webkitFullscreenElement)
         document.webkitExitFullscreen();
-      } else if (document.mozFullScreenElement) {
-        document.mozCancelFullScreen();
-      } else if (document.msFullscreenElement) {
-        document.msExitFullscreen();
-      }
+      else if (document.mozFullScreenElement) document.mozCancelFullScreen();
+      else if (document.msFullscreenElement) document.msExitFullscreen();
     }
   }, [isFullscreen]);
 
   const handleTogglePlayPause = useCallback(() => {
-    if (videoRef.current) {
-      if (state.isPlaying) {
-        videoRef.current.getInternalPlayer()?.pause();
-      } else {
-        videoRef.current.getInternalPlayer()?.play();
-      }
+    const internal = videoRef.current?.getInternalPlayer();
+    if (state.isPlaying) {
+      internal?.pause?.();
+      dispatch({ type: "SET_PAUSED" });
+    } else {
+      internal?.play?.()?.catch(() => {});
+      dispatch({ type: "SET_RESUMED" });
     }
-  }, [state.isPlaying]);
+    bumpControlsVisibility();
+  }, [state.isPlaying, bumpControlsVisibility]);
 
   const handleToggleMute = useCallback(() => {
-    setIsMuted(!isMuted);
-  }, [isMuted]);
+    setIsMuted((prev) => !prev);
+    bumpControlsVisibility();
+  }, [bumpControlsVisibility]);
 
   const handleVolumeUp = useCallback(() => {
-    setVolume((prev) => Math.min(1, prev + 0.1));
-  }, []);
+    setIsMuted(false);
+    setVolume((prev) => Math.min(1, Number((prev + 0.1).toFixed(2))));
+    bumpControlsVisibility();
+  }, [bumpControlsVisibility]);
 
   const handleVolumeDown = useCallback(() => {
-    setVolume((prev) => Math.max(0, prev - 0.1));
-  }, []);
+    setVolume((prev) => {
+      const next = Math.max(0, Number((prev - 0.1).toFixed(2)));
+      if (next === 0) setIsMuted(true);
+      return next;
+    });
+    bumpControlsVisibility();
+  }, [bumpControlsVisibility]);
 
-  // Use the keyboard shortcuts hook
+  const handleTogglePiP = async () => {
+    try {
+      const internal = videoRef.current?.getInternalPlayer();
+      if (!internal || !document.pictureInPictureEnabled) return;
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (typeof internal.requestPictureInPicture === "function") {
+        await internal.requestPictureInPicture();
+      }
+    } catch {
+      // Ignore PiP rejection if stream is not yet ready
+    }
+  };
+
   useKeyboardShortcuts({
     onToggleFullscreen: handleToggleFullscreen,
     onTogglePlayPause: handleTogglePlayPause,
@@ -518,288 +666,166 @@ const VideoPlayer = ({
     onVolumeDown: handleVolumeDown,
   });
 
-  useEffect(() => {
-    function onFullscreenChange() {
-      if (document.fullscreenElement) {
-        setFsKeyListenerActive(true);
-        setTimeout(() => {
-          fsKeyDivRef.current && fsKeyDivRef.current.focus();
-        }, 100);
-      } else {
-        setFsKeyListenerActive(false);
-        setShowFsShortcutModal(false);
-      }
+  const getProxiedUrl = (url) => {
+    if (!url) return url;
+    const trimmed = url.trim();
+    if (trimmed.startsWith("/api/stream-proxy") || isEmbedPlatform(trimmed)) {
+      return trimmed;
     }
-    document.addEventListener("fullscreenchange", onFullscreenChange);
-    return () =>
-      document.removeEventListener("fullscreenchange", onFullscreenChange);
-  }, []);
+    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+      return `/api/stream-proxy?url=${encodeURIComponent(trimmed)}`;
+    }
+    return trimmed;
+  };
 
-  const handleFsKeyDown = useCallback(
-    (e) => {
-      if (e.key === "?" || (e.shiftKey && e.key === "/")) {
-        setShowFsShortcutModal(true);
+  const handleCopyChannelUrl = async () => {
+    if (!channel?.url) return;
+    try {
+      await navigator.clipboard.writeText(channel.url);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 1800);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const handleSearchInputKeyDown = (e) => {
+    if (e.key === "ArrowDown") {
+      setHighlightedIndex((i) => Math.min(i + 1, searchResults.length - 1));
+      e.preventDefault();
+    } else if (e.key === "ArrowUp") {
+      setHighlightedIndex((i) => Math.max(i - 1, 0));
+      e.preventDefault();
+    } else if (e.key === "Enter") {
+      if (searchResults.length > 0 && searchResults[highlightedIndex]) {
+        onChannelSelect?.(searchResults[highlightedIndex]);
+        setShowSearchBar(false);
+        setSearchValue("");
       }
-      if (e.key === "Escape" && showFsShortcutModal) {
-        setShowFsShortcutModal(false);
-      }
-    },
-    [showFsShortcutModal]
-  );
+      e.preventDefault();
+    } else if (e.key === "Escape") {
+      setShowSearchBar(false);
+      setSearchValue("");
+    }
+  };
 
   if (!channel) {
     return (
       <div className="video-player-container">
-        <div className="no-channel">
-          <div className="no-channel-icon">
-            <svg
-              width="100"
-              height="100"
-              viewBox="0 0 24 24"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <path
-                d="M21 3H3C1.9 3 1 3.9 1 5V17C1 18.1 1.9 19 3 19H8V21H16V19H21C22.1 19 23 18.1 23 17V5C23 3.9 22.1 3 21 3ZM21 17H3V5H21V17Z"
-                fill="#3366cc"
-                fillOpacity="0.8"
-              />
-              <path
-                d="M10 13.5V8.5L15 11L10 13.5Z"
-                fill="#5c94ff"
-                fillOpacity="0.9"
-              />
-            </svg>
+        <div className="video-empty-stage">
+          <div className="video-empty-icon">
+            <Tv size={32} />
           </div>
-          <h2>Select a Channel</h2>
+          <h2>Select a channel to start watching</h2>
           <p>
-            Choose a channel from the list to start watching your favorite
-            content
+            Pick any stream from the directory or switch playlists using the
+            toolbar above.
           </p>
-          <div className="welcome-animation">
-            <div className="pulse-circle"></div>
-            <div className="pulse-circle delay1"></div>
-            <div className="pulse-circle delay2"></div>
-          </div>
         </div>
       </div>
     );
   }
 
   const { isLoading, hasError, isPlaying, errorDetails, retryCount } = state;
+  const metaParts = [
+    channel.group,
+    channel.country,
+    channel.language,
+    channel.radio ? "Radio" : null,
+  ].filter(Boolean);
+
+  const initials = (channel.title || "TV")
+    .replace(/[^a-zA-Z0-9\s]/g, "")
+    .trim()
+    .slice(0, 2)
+    .toUpperCase();
 
   return (
     <div className="video-player-container">
-      <div className="video-header">
-        <div className="channel-info">
-          {channel.logo && (
-            <img
-              src={channel.logo}
-              alt={channel.title}
-              className="channel-logo"
-              onError={(e) => {
-                e.target.style.display = "none";
-                e.target.parentNode.innerHTML += `<div class="fallback-logo">${channel.title.charAt(
-                  0
-                )}</div>`;
-              }}
-            />
-          )}
-          {!channel.logo && (
-            <div className="fallback-logo">{channel.title.charAt(0)}</div>
-          )}
-          <div className="channel-details">
-            <h2 className="channel-title">{channel.title}</h2>
-            <div className="channel-meta">
-              {channel.group && (
-                <span className="channel-group">
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                  >
-                    <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z" />
-                  </svg>
-                  {channel.group}
-                </span>
-              )}
-              {channel.country && (
-                <span className="channel-country">
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                  >
-                    <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z" />
-                  </svg>
-                  {channel.country}
-                </span>
-              )}
-              {channel.language && (
-                <span className="channel-language">
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                  >
-                    <path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95c-.32-1.25-.78-2.45-1.38-3.56 1.84.63 3.37 1.91 4.33 3.56zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2 0 .68.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56-1.84-.63-3.37-1.9-4.33-3.56zm2.95-8H5.08c.96-1.66 2.49-2.93 4.33-3.56C8.81 5.55 8.35 6.75 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2 0-.68.07-1.35.16-2h4.68c.09.65.16 1.32.16 2 0 .68-.07 1.34-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95c-.96 1.65-2.49 2.93-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2 0-.68-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z" />
-                  </svg>
-                  {channel.language}
-                </span>
-              )}
+      {/* Clean Now Playing Bar */}
+      <div className="now-playing-bar">
+        <div className="now-playing-identity">
+          <div className="now-playing-logo">
+            {channel.logo && !logoFailed ? (
+              <img
+                src={channel.logo}
+                alt={channel.title}
+                referrerPolicy="no-referrer"
+                onError={() => setLogoFailed(true)}
+              />
+            ) : (
+              <span>{initials || <Tv size={18} />}</span>
+            )}
+          </div>
+          <div className="now-playing-text">
+            <div className="now-playing-title-row">
+              <h1 className="now-playing-title">{channel.title}</h1>
+              <span
+                className={`stream-status ${
+                  hasError
+                    ? "is-error"
+                    : isLoading
+                      ? "is-loading"
+                      : isPlaying
+                        ? "is-live"
+                        : "is-paused"
+                }`}
+              >
+                {isPlaying && !isLoading && !hasError && (
+                  <span className="live-dot" aria-hidden="true" />
+                )}
+                {hasError
+                  ? "Unavailable"
+                  : isLoading
+                    ? "Connecting"
+                    : isPlaying
+                      ? "Live"
+                      : "Paused"}
+              </span>
             </div>
+            {metaParts.length > 0 && (
+              <div className="now-playing-meta">{metaParts.join(" · ")}</div>
+            )}
           </div>
         </div>
-        <div className="player-controls">
-          <div
-            className={`status-indicator ${
-              isPlaying ? "playing" : hasError ? "error" : "loading"
-            }`}
-          >
-            {isLoading && !hasError && (
-              <>
-                <span className="dot-loader"></span>
-                Loading...
-              </>
-            )}
-            {isPlaying && !isLoading && (
-              <>
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                >
-                  <path d="M8 5v14l11-7z" />
-                </svg>
-                Live
-              </>
-            )}
-            {hasError && (
-              <>
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                >
-                  <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z" />
-                </svg>
-                Error
-              </>
-            )}
-          </div>
-          <div style={{ flex: 1 }}></div>
+
+        <div className="now-playing-actions">
           <button
-            className="fullscreen-toggle-button"
-            title={isFullscreen ? "Exit Fullscreen (ESC)" : "Fullscreen (F)"}
-            onClick={handleToggleFullscreen}
+            className="toolbar-btn"
+            onClick={handleCopyChannelUrl}
+            title="Copy stream URL"
           >
-            {isFullscreen ? (
-              <svg
-                width="22"
-                height="22"
-                viewBox="0 0 24 24"
-                fill="currentColor"
-              >
-                <path d="M14 10V4h6v6h-2V6.41l-5.29 5.3-1.42-1.42L16.59 4H14zm-4 4v6H4v-6h2v3.59l5.29-5.3 1.42 1.42L7.41 20H10z" />
-              </svg>
-            ) : (
-              <svg
-                width="22"
-                height="22"
-                viewBox="0 0 24 24"
-                fill="currentColor"
-              >
-                <path d="M7 14H5v5h5v-2H7v-3zm0-4h2V7h3V5H7v5zm10 10h-3v2h5v-5h-2v3zm0-14v2h3v3h2V5h-5z" />
-              </svg>
-            )}
+            {copiedUrl ? <Check size={14} /> : <Copy size={14} />}
+            <span>{copiedUrl ? "Copied" : "Copy URL"}</span>
           </button>
+          {onToggleInspector && (
+            <button
+              className={`toolbar-btn ${showInspector ? "active" : ""}`}
+              onClick={onToggleInspector}
+              title="Toggle stream details"
+              aria-pressed={showInspector}
+            >
+              <Info size={14} />
+              <span>Stream Info</span>
+            </button>
+          )}
         </div>
       </div>
 
+      {/* Cinema Video Stage */}
       <div
-        className={`video-wrapper ${isFullscreen ? "fullscreen" : ""}`}
+        className={`video-wrapper fit-${fitMode} ${
+          isFullscreen ? "fullscreen" : ""
+        }`}
         ref={videoWrapperRef}
-        onMouseEnter={() => setShowControls(true)}
-        onMouseLeave={() => setShowControls(false)}
+        onMouseMove={bumpControlsVisibility}
+        onMouseEnter={bumpControlsVisibility}
+        onMouseLeave={() => {
+          if (state.isPlaying && !state.hasError) {
+            setControlsVisible(false);
+          }
+        }}
       >
-        {hasError && (
-          <div className="video-error-overlay">
-            <div className="video-error-content">
-              <div className="error-icon">
-                <svg
-                  width="48"
-                  height="48"
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                >
-                  <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z" />
-                </svg>
-              </div>
-              <h3>{errorDetails?.title || "Playback Error"}</h3>
-              <p>{errorDetails?.message}</p>
-              {errorDetails?.suggestion && (
-                <p className="error-suggestion">{errorDetails.suggestion}</p>
-              )}
-              <div className="error-actions">
-                <button
-                  className="retry-button"
-                  onClick={() => {
-                    dispatch({ type: "RETRY" });
-                  }}
-                >
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                  >
-                    <path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z" />
-                  </svg>
-                  Retry ({retryCount + 1})
-                </button>
-                <button
-                  className="next-channel-button"
-                  onClick={() => {
-                    if (onTimeout) onTimeout();
-                  }}
-                >
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                  >
-                    <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" />
-                  </svg>
-                  Next Channel
-                </button>
-              </div>
-              {errorDetails?.originalError && (
-                <details className="error-details">
-                  <summary>Technical Details</summary>
-                  <pre className="error-stack">
-                    {JSON.stringify(
-                      {
-                        message: errorDetails.originalError.message,
-                        code: errorDetails.originalError.code,
-                        type: errorDetails.originalError.type,
-                        url: errorDetails.url,
-                        timestamp: errorDetails.timestamp,
-                      },
-                      null,
-                      2
-                    )}
-                  </pre>
-                </details>
-              )}
-            </div>
-          </div>
-        )}
         {!hasError && (
           <ReactPlayer
             ref={videoRef}
@@ -817,42 +843,342 @@ const VideoPlayer = ({
             volume={volume}
             config={{
               file: {
-                attributes: {
-                  crossOrigin: "anonymous",
+                forceHLS:
+                  !isEmbedPlatform(channel?.url) &&
+                  (/\.m3u8(\?|#|$)/i.test(channel?.url || "") ||
+                    (!/\.mpd(\?|#|$)/i.test(channel?.url || "") &&
+                      !/\.(mp4|webm|ogg|mp3|aac|wav|m4a|flv)(\?|#|$)/i.test(
+                        channel?.url || ""
+                      ))),
+                forceDASH:
+                  !isEmbedPlatform(channel?.url) &&
+                  /\.mpd(\?|#|$)/i.test(channel?.url || ""),
+                hlsOptions: {
+                  enableWorker: true,
+                  lowLatencyMode: false,
+                  manifestLoadingTimeOut: 15000,
+                  manifestLoadingMaxRetry: 2,
+                  fragLoadingTimeOut: 20000,
+                  fragLoadingMaxRetry: 2,
                 },
               },
             }}
           />
         )}
+
+        {/* Loading Overlay */}
+        {isLoading && !hasError && (
+          <div className="loading-overlay">
+            <div className="stream-spinner" />
+            <p>Connecting to {channel.title}...</p>
+          </div>
+        )}
+
+        {/* Error Overlay */}
+        {hasError && (
+          <div className="video-error-overlay">
+            <div className="video-error-content">
+              <div className="video-error-icon">
+                <AlertCircle size={28} />
+              </div>
+              <h3>{errorDetails?.title || "Stream Unavailable"}</h3>
+              <p>{errorDetails?.message}</p>
+              {errorDetails?.suggestion && (
+                <p className="error-suggestion">{errorDetails.suggestion}</p>
+              )}
+              <div className="error-actions">
+                <button
+                  className="btn-primary"
+                  onClick={() => dispatch({ type: "RETRY" })}
+                >
+                  <RefreshCw size={15} />
+                  <span>Retry ({retryCount + 1})</span>
+                </button>
+                <button
+                  className="btn-secondary"
+                  onClick={() => {
+                    if (onTimeout) onTimeout();
+                  }}
+                >
+                  <SkipForward size={15} />
+                  <span>Next Channel</span>
+                </button>
+                <button
+                  className="btn-secondary"
+                  onClick={() => {
+                    if (channel?.id) {
+                      hideChannel(channel.id);
+                      markChannelDead(channel.id);
+                    }
+                    if (onTimeout) onTimeout();
+                  }}
+                  title="Hide this channel for the current session"
+                >
+                  <EyeOff size={15} />
+                  <span>Hide Channel</span>
+                </button>
+              </div>
+              {errorDetails?.originalError && (
+                <details className="error-details">
+                  <summary>Technical Details</summary>
+                  <pre className="error-stack">
+                    {JSON.stringify(
+                      {
+                        message: errorDetails.originalError.message,
+                        code: errorDetails.originalError.code,
+                        type: errorDetails.originalError.type,
+                        url: errorDetails.url,
+                      },
+                      null,
+                      2
+                    )}
+                  </pre>
+                </details>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Interactive On-Screen Controls Bar */}
+        {!hasError && (
+          <div
+            className={`player-controls-overlay ${
+              controlsVisible || !isPlaying || showSearchBar ? "visible" : ""
+            }`}
+          >
+            <div className="controls-left">
+              <button
+                className="player-ctrl-btn"
+                onClick={handleTogglePlayPause}
+                title={isPlaying ? "Pause (Space)" : "Play (Space)"}
+                aria-label={isPlaying ? "Pause" : "Play"}
+              >
+                {isPlaying ? (
+                  <Pause size={18} fill="currentColor" />
+                ) : (
+                  <Play size={18} fill="currentColor" />
+                )}
+              </button>
+
+              <button
+                className="player-ctrl-btn"
+                onClick={onPreviousChannel}
+                title="Previous channel (←)"
+                aria-label="Previous channel"
+              >
+                <SkipBack size={17} />
+              </button>
+
+              <button
+                className="player-ctrl-btn"
+                onClick={onNextChannel}
+                title="Next channel (→)"
+                aria-label="Next channel"
+              >
+                <SkipForward size={17} />
+              </button>
+
+              <div className="volume-control">
+                <button
+                  className="player-ctrl-btn"
+                  onClick={handleToggleMute}
+                  title={isMuted ? "Unmute (M)" : "Mute (M)"}
+                  aria-label={isMuted ? "Unmute" : "Mute"}
+                >
+                  {isMuted || volume === 0 ? (
+                    <VolumeX size={18} />
+                  ) : (
+                    <Volume2 size={18} />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  value={isMuted ? 0 : volume}
+                  onChange={(e) => {
+                    const nextVol = parseFloat(e.target.value);
+                    setVolume(nextVol);
+                    setIsMuted(nextVol === 0);
+                    bumpControlsVisibility();
+                  }}
+                  className="volume-slider"
+                  aria-label="Volume"
+                />
+              </div>
+            </div>
+
+            <div className="controls-right">
+              {audioTracks.length > 1 && (
+                <select
+                  className="quality-select track-select"
+                  value={selectedAudioTrack}
+                  onChange={(e) => handleAudioTrackChange(e.target.value)}
+                  title="Audio track"
+                  aria-label="Audio track"
+                >
+                  {audioTracks.map((track) => (
+                    <option key={track.index} value={track.index}>
+                      {track.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {subtitleTracks.length > 0 && (
+                <select
+                  className="quality-select track-select"
+                  value={selectedSubtitleTrack}
+                  onChange={(e) => handleSubtitleTrackChange(e.target.value)}
+                  title="Subtitles / Closed Captions"
+                  aria-label="Subtitles"
+                >
+                  <option value={-1}>CC: Off</option>
+                  {subtitleTracks.map((track) => (
+                    <option key={track.index} value={track.index}>
+                      {track.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {hlsLevels.length > 1 && (
+                <select
+                  className="quality-select tabular-nums"
+                  value={selectedLevel}
+                  onChange={(e) => handleQualityChange(e.target.value)}
+                  title="Stream quality"
+                  aria-label="Stream quality"
+                >
+                  <option value={-1}>Auto</option>
+                  {hlsLevels.map((lvl) => (
+                    <option key={lvl.index} value={lvl.index}>
+                      {lvl.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                className="player-ctrl-btn"
+                onClick={() =>
+                  setFitMode((m) => (m === "contain" ? "cover" : "contain"))
+                }
+                title={
+                  fitMode === "contain"
+                    ? "Switch to Fill (Crop)"
+                    : "Switch to Fit (Original Aspect)"
+                }
+                aria-label="Toggle video aspect fit"
+              >
+                <Scaling size={17} />
+              </button>
+
+              {typeof document !== "undefined" &&
+                document.pictureInPictureEnabled && (
+                  <button
+                    className="player-ctrl-btn"
+                    onClick={handleTogglePiP}
+                    title="Picture-in-Picture"
+                    aria-label="Picture-in-Picture"
+                  >
+                    <PictureInPicture2 size={17} />
+                  </button>
+                )}
+
+              {isFullscreen && (
+                <>
+                  <button
+                    className="player-ctrl-btn"
+                    onClick={() => {
+                      setShowSearchBar(true);
+                      setSearchValue("");
+                    }}
+                    title="Quick search channels"
+                    aria-label="Quick search channels"
+                  >
+                    <Search size={17} />
+                  </button>
+                  <button
+                    className="player-ctrl-btn"
+                    onClick={() => setShowChannelListOverlay(true)}
+                    title="Channel guide"
+                    aria-label="Open channel guide"
+                  >
+                    <ListVideo size={17} />
+                  </button>
+                </>
+              )}
+
+              <button
+                className="player-ctrl-btn"
+                onClick={handleToggleFullscreen}
+                title={isFullscreen ? "Exit Fullscreen (Esc)" : "Fullscreen (F)"}
+                aria-label={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+              >
+                {isFullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Fullscreen Channel Banner */}
+        {isFullscreen && showChannelInfoOverlay && channel && (
+          <div className="channel-info-overlay">
+            <div className="channel-info-overlay-title">{channel.title}</div>
+            {metaParts.length > 0 && (
+              <div className="channel-info-overlay-meta">
+                {metaParts.join(" · ")}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Fullscreen Quick Search Modal */}
         {showSearchBar && (
-          <div className="fullscreen-search-overlay">
+          <div
+            className="fullscreen-search-overlay"
+            onClick={() => setShowSearchBar(false)}
+          >
             <form
               className="fullscreen-search-form"
+              onClick={(e) => e.stopPropagation()}
               onSubmit={(e) => {
                 e.preventDefault();
-                if (searchResults.length > 0) {
-                  onChannelSelect &&
-                    onChannelSelect(searchResults[highlightedIndex]);
+                if (searchResults.length > 0 && searchResults[highlightedIndex]) {
+                  onChannelSelect?.(searchResults[highlightedIndex]);
                   setShowSearchBar(false);
                   setSearchValue("");
                 }
               }}
             >
-              <input
-                ref={searchInputRef}
-                className="fullscreen-search-input"
-                type="text"
-                placeholder="Type channel name..."
-                value={searchValue}
-                onChange={(e) => setSearchValue(e.target.value)}
-                onKeyDown={handleSearchInputKeyDown}
-                autoFocus
-              />
+              <div className="fullscreen-search-input-row">
+                <Search size={16} />
+                <input
+                  ref={searchInputRef}
+                  className="fullscreen-search-input"
+                  type="text"
+                  placeholder="Jump to channel..."
+                  value={searchValue}
+                  onChange={(e) => setSearchValue(e.target.value)}
+                  onKeyDown={handleSearchInputKeyDown}
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setShowSearchBar(false)}
+                  aria-label="Close search"
+                >
+                  <X size={16} />
+                </button>
+              </div>
               {searchValue && (
                 <div className="fullscreen-search-results">
                   {searchResults.length === 0 ? (
-                    <div className="fullscreen-search-no-results">
-                      No channels found
+                    <div className="fullscreen-search-empty">
+                      No matching channels
                     </div>
                   ) : (
                     <ul className="fullscreen-search-list">
@@ -864,18 +1190,16 @@ const VideoPlayer = ({
                             idx === highlightedIndex ? "highlighted" : ""
                           }
                           onMouseEnter={() => setHighlightedIndex(idx)}
-                          onMouseDown={() => handleResultClick(idx)}
-                          style={{
-                            cursor: "pointer",
-                            padding: "0.5em 1em",
-                            background:
-                              idx === highlightedIndex
-                                ? "#3366cc"
-                                : "transparent",
-                            color: idx === highlightedIndex ? "#fff" : "#fff",
+                          onMouseDown={() => {
+                            onChannelSelect?.(ch);
+                            setShowSearchBar(false);
+                            setSearchValue("");
                           }}
                         >
-                          {ch.title}
+                          <span>{ch.title}</span>
+                          {ch.group && (
+                            <span className="fs-result-group">{ch.group}</span>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -885,134 +1209,30 @@ const VideoPlayer = ({
             </form>
           </div>
         )}
+
+        {/* Fullscreen Channel List Overlay */}
         {showChannelListOverlay && (
-          <div className="fullscreen-channel-list-overlay">
-            <div className="fullscreen-channel-list-modal">
-              <button
-                className="fullscreen-channel-list-close"
-                onClick={() => setShowChannelListOverlay(false)}
-                title="Close"
-                aria-label="Close channel list overlay"
-              >
-                ✕
-              </button>
-              <h2 className="fullscreen-channel-list-title">Channel List</h2>
+          <div
+            className="fullscreen-channel-list-overlay"
+            onClick={() => setShowChannelListOverlay(false)}
+          >
+            <div
+              className="fullscreen-channel-list-modal"
+              onClick={(e) => e.stopPropagation()}
+            >
               <ChannelList
                 channels={channels}
+                epgUrl={epgUrl}
                 selectedChannel={channel}
-                onChannelSelect={handleOverlayChannelSelect}
+                onChannelSelect={(ch) => {
+                  setShowChannelListOverlay(false);
+                  onChannelSelect?.(ch);
+                }}
                 onClose={() => setShowChannelListOverlay(false)}
                 fullscreenOverlay={true}
                 initialHighlightedChannelId={channel?.id}
                 externalSearchInputRef={channelListSearchInputRef}
               />
-            </div>
-          </div>
-        )}
-        {showChannelInfoOverlay && channel && (
-          <div className="channel-info-overlay">
-            {channel.logo && (
-              <img
-                src={channel.logo}
-                alt={channel.title}
-                className="channel-info-overlay-logo"
-              />
-            )}
-            <div className="channel-info-overlay-details">
-              <div className="channel-info-overlay-title">{channel.title}</div>
-              <div className="channel-info-overlay-meta">
-                {channel.group && (
-                  <span className="channel-info-overlay-group">
-                    {channel.group}
-                  </span>
-                )}
-                {channel.country && (
-                  <span className="channel-info-overlay-country">
-                    {channel.country}
-                  </span>
-                )}
-                {channel.language && (
-                  <span className="channel-info-overlay-language">
-                    {channel.language}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-        {isLoading && !hasError && (
-          <div className="loading-overlay">
-            <div className="wave-loader">
-              <div className="wave"></div>
-              <div className="wave"></div>
-              <div className="wave"></div>
-              <div className="wave"></div>
-              <div className="wave"></div>
-            </div>
-            <p>Loading stream...</p>
-          </div>
-        )}
-        {showControls && !isLoading && !hasError && (
-          <div className="custom-controls-overlay"></div>
-        )}
-        {fsKeyListenerActive && !showFsShortcutModal && (
-          <div
-            ref={fsKeyDivRef}
-            tabIndex={0}
-            style={{
-              position: "fixed",
-              inset: 0,
-              background: "transparent",
-              zIndex: 9999,
-            }}
-            onKeyDown={handleFsKeyDown}
-          />
-        )}
-        {fsKeyListenerActive && showFsShortcutModal && (
-          <div
-            className="shortcut-modal-overlay"
-            onClick={() => setShowFsShortcutModal(false)}
-          >
-            <div
-              className="shortcut-modal"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <h2>Keyboard Shortcuts</h2>
-              <ul>
-                <li>
-                  <b>← / →</b>: Previous/Next Channel
-                </li>
-                <li>
-                  <b>Space</b>: Play/Pause
-                </li>
-                <li>
-                  <b>F</b>: Fullscreen
-                </li>
-                <li>
-                  <b>M</b>: Mute/Unmute
-                </li>
-                <li>
-                  <b>↑ / ↓</b>: Volume Up/Down
-                </li>
-                <li>
-                  <b>C</b>: Toggle Channel List
-                </li>
-                <li>
-                  <b>D</b>: Toggle Dark Mode
-                </li>
-                <li>
-                  <b>?</b>: Show this help
-                </li>
-                <li>
-                  <b>Esc</b>: Close modals/fullscreen
-                </li>
-              </ul>
-              <button
-                className="close-modal"
-                onClick={() => setShowFsShortcutModal(false)}
-              >
-                Close
-              </button>
             </div>
           </div>
         )}
