@@ -9,6 +9,7 @@ import LoadingSpinner from "./components/LoadingSpinner";
 import ErrorBoundary from "./components/ErrorBoundary";
 import ContinueWatching from "./components/ContinueWatching";
 import { getErrorDetails, classifyError } from "./utils/errorHandler";
+import { isStaticDeployment } from "./utils/deployment";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import {
   PanelLeft,
@@ -164,7 +165,13 @@ function AppContent() {
         return response.data;
       }
     } catch {
-      // Fall through to same-origin CORS proxy
+      // Fall through to the server-side proxy when one is available.
+    }
+
+    if (isStaticDeployment) {
+      throw new Error(
+        "This playlist could not be fetched directly. GitHub Pages requires playlist URLs that allow cross-origin requests (CORS)."
+      );
     }
 
     const proxyResponse = await axios.get(

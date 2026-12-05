@@ -89,7 +89,7 @@ src/
 
 ## 🚀 Deployment
 
-This project is automatically deployed to GitHub Pages using GitHub Actions. Every push to the `main` branch triggers a new deployment. The deployment workflow is defined in `.github/workflows/deploy.yml`.
+This project is automatically deployed to GitHub Pages using GitHub Actions. Every push to the `main` branch triggers a new deployment. The deployment workflow is defined in `.github/workflows/deploy.yml`. GitHub Pages is static hosting, so playlists and streams must allow direct cross-origin browser requests (CORS); server-side URL proxying is available when running the Express app instead.
 
 **Live Application:** [https://ronniegrg.github.io/iptv-viewer/](https://ronniegrg.github.io/iptv-viewer/)
 
@@ -98,12 +98,12 @@ This project is automatically deployed to GitHub Pages using GitHub Actions. Eve
 If you want to deploy manually (for example, from your local machine), you can use the following command:
 
 ```bash
-npm run deploy
+VITE_BASE_PATH=/iptv-viewer/ VITE_STATIC_DEPLOYMENT=true npm run deploy
 ```
 
 This will build the project and publish the contents of the `dist` directory to the `gh-pages` branch, making your site available at the URL above.
 
-> **Note:** Ensure your `vite.config.js` has the correct `base` set to `/iptv-viewer/` for GitHub Pages to work properly.
+The Pages build sets the Vite base path to `/iptv-viewer/` and loads playlists and streams directly, since GitHub Pages does not run the Express API.
 
 ## 🤝 Contributing
 

@@ -15,6 +15,7 @@ import {
   groupChannelsByCategory,
 } from "../utils/m3uParser";
 import { useWatchState } from "../hooks/useWatchState";
+import { isStaticDeployment } from "../utils/deployment";
 import ChannelItem from "./ChannelItem";
 import ChannelInfoModal from "./ChannelInfoModal";
 import "./ChannelList.css";
@@ -208,6 +209,12 @@ const ChannelList = ({
   // Fetch EPG from cached backend endpoint when modalChannel changes
   useEffect(() => {
     if (!modalChannel) return;
+    if (isStaticDeployment) {
+      setEpgResult({ current: null, next: null, upcoming: [] });
+      setEpgError("");
+      setEpgLoading(false);
+      return;
+    }
     if (!modalChannel.tvgId) {
       setEpgResult({ current: null, next: null, upcoming: [] });
       setEpgError("");

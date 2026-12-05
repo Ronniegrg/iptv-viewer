@@ -34,6 +34,7 @@ import { getErrorDetails, classifyError } from "../utils/errorHandler";
 import { useContinueWatching } from "../hooks/useContinueWatching";
 import { useWatchState } from "../hooks/useWatchState";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
+import { isStaticDeployment } from "../utils/deployment";
 
 const initialState = {
   isLoading: true,
@@ -731,6 +732,7 @@ const VideoPlayer = ({
       return trimmed;
     }
     if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+      if (isStaticDeployment) return trimmed;
       return `/api/stream-proxy?url=${encodeURIComponent(trimmed)}`;
     }
     return trimmed;
