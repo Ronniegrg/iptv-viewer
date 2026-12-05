@@ -508,26 +508,38 @@ const VideoPlayer = ({
     dispatch({ type: "SET_BUFFER_END" });
   }, []);
 
-  // Auto-hide controls after inactivity while playing
-  const bumpControlsVisibility = useCallback(() => {
-    setControlsVisible(true);
+  // Auto-hide controls after 3s of inactivity while playing
+  const scheduleControlsHide = useCallback(() => {
     if (controlsHideTimerRef.current) {
       clearTimeout(controlsHideTimerRef.current);
+      controlsHideTimerRef.current = null;
     }
-    controlsHideTimerRef.current = setTimeout(() => {
-      if (state.isPlaying && !state.hasError) {
+    if (
+      state.isPlaying &&
+      !state.hasError &&
+      !showSearchBar &&
+      !showChannelListOverlay
+    ) {
+      controlsHideTimerRef.current = setTimeout(() => {
         setControlsVisible(false);
-      }
-    }, 3000);
-  }, [state.isPlaying, state.hasError]);
+      }, 3000);
+    }
+  }, [state.isPlaying, state.hasError, showSearchBar, showChannelListOverlay]);
+
+  const bumpControlsVisibility = useCallback(() => {
+    setControlsVisible(true);
+    scheduleControlsHide();
+  }, [scheduleControlsHide]);
 
   useEffect(() => {
+    scheduleControlsHide();
     return () => {
       if (controlsHideTimerRef.current) {
         clearTimeout(controlsHideTimerRef.current);
+        controlsHideTimerRef.current = null;
       }
     };
-  }, []);
+  }, [scheduleControlsHide, isFullscreen]);
 
   // Watchdog to unstick streams paused on A/V PTS offset or initial buffer holes
   useEffect(() => {
@@ -636,6 +648,7 @@ const VideoPlayer = ({
         document.mozFullScreenElement ||
         document.msFullscreenElement;
       setIsFullscreen(!!fsElement);
+      setControlsVisible(true);
     };
     document.addEventListener("fullscreenchange", handleFullscreenChange);
     document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
@@ -1021,12 +1034,21 @@ const VideoPlayer = ({
       <div
         className={`video-wrapper fit-${fitMode} ${
           isFullscreen ? "fullscreen" : ""
+        } ${
+          isFullscreen &&
+          !hasError &&
+          !(controlsVisible || !isPlaying || showSearchBar || showChannelListOverlay)
+            ? "controls-hidden"
+            : ""
         }`}
         ref={videoWrapperRef}
         onMouseMove={bumpControlsVisibility}
+        onPointerMove={bumpControlsVisibility}
         onMouseEnter={bumpControlsVisibility}
+        onMouseDown={bumpControlsVisibility}
+        onTouchStart={bumpControlsVisibility}
         onMouseLeave={() => {
-          if (state.isPlaying && !state.hasError) {
+          if (!isFullscreen && state.isPlaying && !state.hasError) {
             setControlsVisible(false);
           }
         }}
@@ -1248,7 +1270,9 @@ const VideoPlayer = ({
         {!hasError && (
           <div
             className={`player-controls-overlay ${
-              controlsVisible || !isPlaying || showSearchBar ? "visible" : ""
+              controlsVisible || !isPlaying || showSearchBar || showChannelListOverlay
+                ? "visible"
+                : ""
             }`}
           >
             <div className="controls-left">
