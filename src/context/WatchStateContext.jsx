@@ -24,20 +24,31 @@ export const WatchStateProvider = ({ children }) => {
   const [hiddenChannelIds, setHiddenChannelIds] = useState(() => new Set());
 
   const addToContinueWatching = useCallback((channel) => {
-    if (!channel?.id) return;
+    const resolvedId = channel?.id || channel?.url;
+    if (!resolvedId) return;
+
+    const resolvedName =
+      channel.name || channel.title || "Unknown Channel";
+    const fullChannelData = {
+      ...channel,
+      id: resolvedId,
+      name: resolvedName,
+      title: channel.title || resolvedName,
+    };
+
     const newItem = {
-      channelId: channel.id,
+      channelId: resolvedId,
       channelUrl: channel.url,
-      channelName: channel.name || channel.title,
+      channelName: resolvedName,
       timestamp: Date.now(),
       lastPosition: 0,
-      channelData: channel,
+      channelData: fullChannelData,
     };
 
     setContinueWatching((prev) => {
       const filtered = prev.filter(
         (item) =>
-          item.channelId !== channel.id &&
+          item.channelId !== resolvedId &&
           (!item.channelUrl || item.channelUrl !== channel.url)
       );
       const updated = [newItem, ...filtered].slice(0, 15);

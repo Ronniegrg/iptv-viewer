@@ -44,16 +44,40 @@ const ContinueWatching = ({ onChannelSelect, selectedChannel, channels }) => {
               ch.id === item.channelId ||
               (item.channelUrl && ch.url === item.channelUrl)
           );
-          const channelObj = item.channelData || matchedChannel;
-          const logo = channelObj?.logo || matchedChannel?.logo;
-          const isCurrent = selectedChannel?.id === item.channelId;
+          const channelObj = item.channelData
+            ? matchedChannel
+              ? { ...matchedChannel, ...item.channelData }
+              : item.channelData
+            : matchedChannel ||
+              (item.channelUrl
+                ? {
+                    id: item.channelId,
+                    url: item.channelUrl,
+                    title: item.channelName || "Unknown Channel",
+                    name: item.channelName || "Unknown Channel",
+                  }
+                : null);
+
+          const displayName =
+            item.channelName ||
+            channelObj?.name ||
+            channelObj?.title ||
+            "Unknown Channel";
+          const logo = item.channelData?.logo || channelObj?.logo || matchedChannel?.logo;
+          const isCurrent =
+            selectedChannel?.id === item.channelId ||
+            (Boolean(item.channelUrl) &&
+              selectedChannel?.url === item.channelUrl);
           const showLogo = logo && !failedLogos[item.channelId];
+          const metaText =
+            [channelObj?.group, channelObj?.country].filter(Boolean).join(" · ") ||
+            "Live";
 
           return (
             <div
               key={item.channelId}
               className={`continue-watching-item ${isCurrent ? "active" : ""}`}
-              title={item.channelName}
+              title={displayName}
               role="button"
               tabIndex={0}
               onClick={() => channelObj && onChannelSelect(channelObj)}
@@ -68,7 +92,7 @@ const ContinueWatching = ({ onChannelSelect, selectedChannel, channels }) => {
                 {showLogo ? (
                   <img
                     src={logo}
-                    alt={item.channelName}
+                    alt={displayName}
                     loading="lazy"
                     referrerPolicy="no-referrer"
                     onError={() =>
@@ -84,10 +108,8 @@ const ContinueWatching = ({ onChannelSelect, selectedChannel, channels }) => {
               </div>
 
               <div className="cw-item-text">
-                <div className="cw-item-name">{item.channelName}</div>
-                <div className="cw-item-meta">
-                  {channelObj?.group || "Live"}
-                </div>
+                <div className="cw-item-name">{displayName}</div>
+                <div className="cw-item-meta">{metaText}</div>
               </div>
 
               <button
@@ -97,7 +119,7 @@ const ContinueWatching = ({ onChannelSelect, selectedChannel, channels }) => {
                   removeFromContinueWatching(item.channelId);
                 }}
                 title="Remove from history"
-                aria-label={`Remove ${item.channelName} from history`}
+                aria-label={`Remove ${displayName} from history`}
               >
                 <X size={13} />
               </button>
