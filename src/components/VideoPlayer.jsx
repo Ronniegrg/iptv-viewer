@@ -28,6 +28,7 @@ import {
   X,
   EyeOff,
   Repeat,
+  Lock,
 } from "lucide-react";
 import "./VideoPlayer.css";
 import ChannelList from "./ChannelList";
@@ -35,7 +36,11 @@ import { getErrorDetails } from "../utils/errorHandler";
 import { useContinueWatching } from "../hooks/useContinueWatching";
 import { useWatchState } from "../hooks/useWatchState";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
-import { shouldUseServerProxy, buildApiUrl } from "../utils/deployment";
+import {
+  buildApiUrl,
+  isHttpsPage,
+  upgradeHttpToHttpsIfEligible,
+} from "../utils/deployment";
 
 const initialState = {
   isLoading: true,
@@ -142,7 +147,16 @@ const VideoPlayer = ({
 }) => {
   const [state, dispatch] = useReducer(playerReducer, initialState);
   const { addToContinueWatching, updateLastPosition } = useContinueWatching();
-  const { markChannelDead, markChannelAlive, hideChannel } = useWatchState();
+  const {
+    markChannelDead,
+    markChannelAlive,
+    hideChannel,
+    proxyEnabled,
+    httpsOnly,
+    setHttpsOnly,
+    apiBaseUrl,
+    updateApiBaseUrl,
+  } = useWatchState();
 
   const videoRef = useRef(null);
   const videoWrapperRef = useRef(null);
@@ -167,6 +181,8 @@ const VideoPlayer = ({
   const [selectedSubtitleTrack, setSelectedSubtitleTrack] = useState(-1);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
+  const [proxyInput, setProxyInput] = useState(apiBaseUrl || "");
+  const [proxyInputError, setProxyInputError] = useState("");
   const [autoSkip, setAutoSkip] = useState(() => {
     try {
       const stored = localStorage.getItem("iptv-auto-skip");
@@ -275,20 +291,23 @@ const VideoPlayer = ({
       const baseErrorInfo = getErrorDetails(normalizedError);
       let errorInfo = baseErrorInfo;
 
-      if (!shouldUseServerProxy && channel?.url) {
+      if (!proxyEnabled && channel?.url) {
         const isHttpOnHttps =
-          typeof window !== "undefined" &&
-          window.location.protocol === "https:" &&
-          /^http:\/\//i.test(channel.url.trim());
+          isHttpsPage() && /^http:\/\//i.test(channel.url.trim());
 
         if (isHttpOnHttps) {
+          const triedUpgrade = Boolean(
+            upgradeHttpToHttpsIfEligible(channel.url)
+          );
           errorInfo = {
             ...baseErrorInfo,
+            type: "MIXED_CONTENT",
             title: "Blocked on HTTPS (Mixed Content)",
-            message:
-              "This channel uses an insecure http:// stream URL, which browsers block on HTTPS sites such as GitHub Pages.",
+            message: triedUpgrade
+              ? "This http:// stream could not be upgraded to HTTPS, and browsers block plain http:// streams on HTTPS sites like GitHub Pages."
+              : "This channel uses an insecure http:// stream URL, which browsers block on HTTPS sites such as GitHub Pages.",
             suggestion:
-              "Select an HTTPS stream, or deploy the Express proxy server and configure VITE_API_BASE_URL.",
+              "Filter to HTTPS-only streams or connect a proxy server below to play http:// channels.",
           };
         } else if (
           normalizedError.type === "networkError" ||
@@ -296,11 +315,12 @@ const VideoPlayer = ({
         ) {
           errorInfo = {
             ...baseErrorInfo,
+            type: "CORS_BLOCKED",
             title: "Blocked by CORS or Unavailable",
             message:
               "GitHub Pages cannot load this stream directly because the broadcaster does not allow cross-origin (CORS) requests or the stream is offline.",
             suggestion:
-              "Streams without CORS headers require the Express stream proxy (included when running server.ts or via VITE_API_BASE_URL).",
+              "Streams without CORS headers require the Express stream proxy (included when running server.ts or connected below).",
           };
         }
       }
@@ -323,7 +343,7 @@ const VideoPlayer = ({
         onError(normalizedError);
       }
     },
-    [channel, onError, markChannelDead, nudgeToBuffered]
+    [channel, onError, markChannelDead, nudgeToBuffered, proxyEnabled]
   );
 
   // Reset player state when channel changes
@@ -349,6 +369,19 @@ const VideoPlayer = ({
         });
         return;
       }
+      if (
+        !proxyEnabled &&
+        isHttpsPage() &&
+        /^http:\/\//i.test(channel.url.trim()) &&
+        !upgradeHttpToHttpsIfEligible(channel.url)
+      ) {
+        handleError({
+          message: "Mixed content blocked on HTTPS",
+          code: "MIXED_CONTENT",
+          type: "MIXED_CONTENT",
+        });
+        return;
+      }
       dispatch({ type: "SET_LOADING" });
     }
 
@@ -356,7 +389,7 @@ const VideoPlayer = ({
       hlsCleanupRef.current?.();
       hlsCleanupRef.current = null;
     };
-  }, [channel, handleError]);
+  }, [channel, handleError, proxyEnabled]);
 
   const syncHlsTracks = useCallback((hls) => {
     if (!hls) return;
@@ -819,8 +852,14 @@ const VideoPlayer = ({
       return trimmed.startsWith("/api/") ? buildApiUrl(trimmed) : trimmed;
     }
     if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-      if (!shouldUseServerProxy) return trimmed;
-      return buildApiUrl(`/api/stream-proxy?url=${encodeURIComponent(trimmed)}`);
+      if (proxyEnabled) {
+        return buildApiUrl(`/api/stream-proxy?url=${encodeURIComponent(trimmed)}`);
+      }
+      if (isHttpsPage()) {
+        const upgraded = upgradeHttpToHttpsIfEligible(trimmed);
+        if (upgraded) return upgraded;
+      }
+      return trimmed;
     }
     return trimmed;
   };
@@ -1113,7 +1152,72 @@ const VideoPlayer = ({
                   <EyeOff size={15} />
                   <span>Hide Channel</span>
                 </button>
+                {!proxyEnabled &&
+                  errorDetails?.type === "MIXED_CONTENT" &&
+                  !httpsOnly && (
+                    <button
+                      className="btn-secondary"
+                      onClick={() => {
+                        setHttpsOnly(true);
+                        if (onNextChannel) onNextChannel();
+                        else if (onTimeout) onTimeout();
+                      }}
+                      title="Hide http:// streams on this HTTPS site and jump to an HTTPS stream"
+                    >
+                      <Lock size={15} />
+                      <span>HTTPS Streams Only</span>
+                    </button>
+                  )}
               </div>
+              {!proxyEnabled &&
+                (errorDetails?.type === "MIXED_CONTENT" ||
+                  errorDetails?.type === "CORS_BLOCKED") && (
+                  <details className="error-proxy-panel">
+                    <summary>Connect Proxy Server to Play This Stream</summary>
+                    <form
+                      className="error-proxy-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = proxyInput.trim().replace(/\/+$/, "");
+                        if (!trimmed) return;
+                        try {
+                          const parsed = new URL(trimmed);
+                          if (
+                            parsed.protocol !== "http:" &&
+                            parsed.protocol !== "https:"
+                          ) {
+                            setProxyInputError(
+                              "Enter a valid https:// or http:// proxy URL."
+                            );
+                            return;
+                          }
+                          setProxyInputError("");
+                          updateApiBaseUrl(trimmed);
+                          setErrorCountdown(5);
+                          dispatch({ type: "RETRY" });
+                        } catch {
+                          setProxyInputError(
+                            "Enter a valid proxy URL (e.g. https://your-proxy.example.com)."
+                          );
+                        }
+                      }}
+                    >
+                      <input
+                        type="url"
+                        value={proxyInput}
+                        onChange={(e) => setProxyInput(e.target.value)}
+                        placeholder="https://your-express-proxy.example.com"
+                        aria-label="Express proxy server URL"
+                      />
+                      <button type="submit" className="btn-primary btn-sm">
+                        Save &amp; Retry
+                      </button>
+                    </form>
+                    {proxyInputError && (
+                      <p className="error-proxy-msg">{proxyInputError}</p>
+                    )}
+                  </details>
+                )}
               {errorDetails?.originalError && (
                 <details className="error-details">
                   <summary>Technical Details</summary>

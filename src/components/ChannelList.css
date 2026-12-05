@@ -66,6 +66,32 @@
   border-color: var(--color-border);
 }
 
+.https-filter-btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+
+.https-filter-btn:hover {
+  color: var(--color-text-primary);
+  border-color: var(--color-border-strong);
+}
+
+.https-filter-btn.active {
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+
 .mobile-only-close {
   display: none;
 }

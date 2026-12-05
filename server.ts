@@ -74,11 +74,25 @@ function validateTargetUrl(rawUrl: unknown): URL | null {
   }
 }
 
-function toProxyUrl(targetUrl: string): string {
-  return `/api/stream-proxy?url=${encodeURIComponent(targetUrl)}`;
+function toProxyUrl(targetUrl: string, proxyOrigin = ""): string {
+  return `${proxyOrigin}/api/stream-proxy?url=${encodeURIComponent(targetUrl)}`;
 }
 
-function rewriteM3u8(content: string, baseUrl: string): string {
+function getRequestProxyOrigin(req: Request): string {
+  const originHeader = req.get("origin");
+  const host = req.get("x-forwarded-host") || req.get("host");
+  if (!host || !originHeader) return "";
+  const rawProto = req.get("x-forwarded-proto") || req.protocol || "http";
+  const proto = rawProto.split(",")[0].trim();
+  const serverOrigin = `${proto}://${host.split(",")[0].trim()}`;
+  return originHeader !== serverOrigin ? serverOrigin : "";
+}
+
+function rewriteM3u8(
+  content: string,
+  baseUrl: string,
+  proxyOrigin = ""
+): string {
   const lines = content.split(/\r?\n/);
   return lines
     .map((line) => {
@@ -89,7 +103,7 @@ function rewriteM3u8(content: string, baseUrl: string): string {
         return line.replace(/URI="([^"]+)"/g, (_match, uri: string) => {
           try {
             const resolved = new URL(uri, baseUrl).href;
-            return `URI="${toProxyUrl(resolved)}"`;
+            return `URI="${toProxyUrl(resolved, proxyOrigin)}"`;
           } catch {
             return `URI="${uri}"`;
           }
@@ -98,7 +112,7 @@ function rewriteM3u8(content: string, baseUrl: string): string {
 
       try {
         const resolved = new URL(trimmed, baseUrl).href;
-        return toProxyUrl(resolved);
+        return toProxyUrl(resolved, proxyOrigin);
       } catch {
         return line;
       }
@@ -448,7 +462,8 @@ async function startServer() {
 
       if (isM3u8Response(contentType, finalUrl)) {
         const text = await upstream.text();
-        const rewritten = rewriteM3u8(text, finalUrl);
+        const proxyOrigin = getRequestProxyOrigin(req);
+        const rewritten = rewriteM3u8(text, finalUrl, proxyOrigin);
         res.status(200);
         res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
         res.setHeader("Cache-Control", "no-cache");

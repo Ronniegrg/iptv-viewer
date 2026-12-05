@@ -456,6 +456,44 @@
   margin-top: 16px;
 }
 
+.video-error-content .error-proxy-panel {
+  margin-top: 14px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: var(--radius-md);
+  text-align: left;
+}
+
+.video-error-content .error-proxy-panel summary {
+  cursor: pointer;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: #cbd5e1;
+}
+
+.video-error-content .error-proxy-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.video-error-content .error-proxy-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 0.8125rem;
+  color: #f8fafc;
+  background: #0b0d12;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.video-error-content .error-proxy-msg {
+  margin: 6px 0 0;
+  font-size: 0.75rem;
+  color: #fca5a5;
+}
+
 .video-error-content .error-details {
   margin-top: 16px;
   text-align: left;

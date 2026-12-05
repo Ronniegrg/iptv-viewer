@@ -9,7 +9,7 @@ import LoadingSpinner from "./components/LoadingSpinner";
 import ErrorBoundary from "./components/ErrorBoundary";
 import ContinueWatching from "./components/ContinueWatching";
 import { getErrorDetails } from "./utils/errorHandler";
-import { shouldUseServerProxy, buildApiUrl } from "./utils/deployment";
+import { buildApiUrl, isHttpsPage } from "./utils/deployment";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import {
   PanelLeft,
@@ -104,7 +104,8 @@ function getSavedActivePlaylist() {
 }
 
 function AppContent() {
-  const { deadChannelIds, hiddenChannelIds } = useWatchState();
+  const { deadChannelIds, hiddenChannelIds, proxyEnabled, httpsOnly } =
+    useWatchState();
 
   const [channels, setChannels] = useState([]);
   const [epgUrl, setEpgUrl] = useState("");
@@ -168,7 +169,7 @@ function AppContent() {
       // Fall through to the server-side proxy when one is available.
     }
 
-    if (!shouldUseServerProxy) {
+    if (!proxyEnabled) {
       throw new Error(
         "This playlist could not be fetched directly. GitHub Pages requires playlist URLs that allow cross-origin requests (CORS)."
       );
@@ -179,7 +180,7 @@ function AppContent() {
       { timeout: 15000, responseType: "text" }
     );
     return proxyResponse.data;
-  }, []);
+  }, [proxyEnabled]);
 
   const applyLoadedPlaylist = useCallback(
     (rawText, label, sourceUrl) => {
@@ -262,10 +263,14 @@ function AppContent() {
       (ch) => ch.id === selectedChannel.id
     );
     const start = currentIndex >= 0 ? currentIndex : 0;
+    const skipInsecure = httpsOnly && !proxyEnabled && isHttpsPage();
 
     for (let offset = 1; offset <= channels.length; offset++) {
       const candidate = channels[(start + offset) % channels.length];
       if (candidate.id === selectedChannel.id) continue;
+      if (skipInsecure && /^http:\/\//i.test((candidate.url || "").trim())) {
+        continue;
+      }
       if (
         !hiddenChannelIds.has(candidate.id) &&
         !deadChannelIds.has(candidate.id)
@@ -277,12 +282,22 @@ function AppContent() {
     for (let offset = 1; offset <= channels.length; offset++) {
       const candidate = channels[(start + offset) % channels.length];
       if (candidate.id === selectedChannel.id) continue;
+      if (skipInsecure && /^http:\/\//i.test((candidate.url || "").trim())) {
+        continue;
+      }
       if (!hiddenChannelIds.has(candidate.id)) {
         setSelectedChannel(candidate);
         return;
       }
     }
-  }, [channels, selectedChannel, hiddenChannelIds, deadChannelIds]);
+  }, [
+    channels,
+    selectedChannel,
+    hiddenChannelIds,
+    deadChannelIds,
+    httpsOnly,
+    proxyEnabled,
+  ]);
 
   const handlePreviousChannel = useCallback(() => {
     if (!channels.length || !selectedChannel) return;
@@ -290,11 +305,15 @@ function AppContent() {
       (ch) => ch.id === selectedChannel.id
     );
     const start = currentIndex >= 0 ? currentIndex : 0;
+    const skipInsecure = httpsOnly && !proxyEnabled && isHttpsPage();
 
     for (let offset = 1; offset <= channels.length; offset++) {
       const candidate =
         channels[(start - offset + channels.length) % channels.length];
       if (candidate.id === selectedChannel.id) continue;
+      if (skipInsecure && /^http:\/\//i.test((candidate.url || "").trim())) {
+        continue;
+      }
       if (
         !hiddenChannelIds.has(candidate.id) &&
         !deadChannelIds.has(candidate.id)
@@ -307,12 +326,22 @@ function AppContent() {
       const candidate =
         channels[(start - offset + channels.length) % channels.length];
       if (candidate.id === selectedChannel.id) continue;
+      if (skipInsecure && /^http:\/\//i.test((candidate.url || "").trim())) {
+        continue;
+      }
       if (!hiddenChannelIds.has(candidate.id)) {
         setSelectedChannel(candidate);
         return;
       }
     }
-  }, [channels, selectedChannel, hiddenChannelIds, deadChannelIds]);
+  }, [
+    channels,
+    selectedChannel,
+    hiddenChannelIds,
+    deadChannelIds,
+    httpsOnly,
+    proxyEnabled,
+  ]);
 
   const handleRemoveChannel = useCallback(
     (channelToRemove) => {

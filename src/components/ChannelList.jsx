@@ -8,6 +8,7 @@ import {
   Shuffle,
   Tv,
   RotateCcw,
+  Lock,
 } from "lucide-react";
 import {
   createChannelSearcher,
@@ -15,7 +16,7 @@ import {
   groupChannelsByCategory,
 } from "../utils/m3uParser";
 import { useWatchState } from "../hooks/useWatchState";
-import { shouldUseServerProxy, buildApiUrl } from "../utils/deployment";
+import { buildApiUrl, isHttpsPage } from "../utils/deployment";
 import ChannelItem from "./ChannelItem";
 import ChannelInfoModal from "./ChannelInfoModal";
 import "./ChannelList.css";
@@ -37,6 +38,9 @@ const ChannelList = ({
     deadChannelIds,
     hiddenChannelIds,
     resetHiddenChannels,
+    proxyEnabled,
+    httpsOnly,
+    setHttpsOnly,
   } = useWatchState();
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -106,9 +110,18 @@ const ChannelList = ({
     return () => window.removeEventListener("keydown", handleSlashFocus);
   }, [fullscreenOverlay, externalSearchInputRef]);
 
+  const applyHttpsFilter = httpsOnly && !proxyEnabled && isHttpsPage();
+
   const visibleChannels = useMemo(
-    () => channels.filter((ch) => !hiddenChannelIds.has(ch.id)),
-    [channels, hiddenChannelIds]
+    () =>
+      channels.filter((ch) => {
+        if (hiddenChannelIds.has(ch.id)) return false;
+        if (applyHttpsFilter && /^http:\/\//i.test((ch.url || "").trim())) {
+          return false;
+        }
+        return true;
+      }),
+    [channels, hiddenChannelIds, applyHttpsFilter]
   );
 
   const fuseSearcher = useMemo(
@@ -209,7 +222,7 @@ const ChannelList = ({
   // Fetch EPG from cached backend endpoint when modalChannel changes
   useEffect(() => {
     if (!modalChannel) return;
-    if (!shouldUseServerProxy) {
+    if (!proxyEnabled) {
       setEpgResult({ current: null, next: null, upcoming: [] });
       setEpgError("");
       setEpgLoading(false);
@@ -256,7 +269,7 @@ const ChannelList = ({
     return () => {
       cancelled = true;
     };
-  }, [modalChannel, epgUrl]);
+  }, [modalChannel, epgUrl, proxyEnabled]);
 
   useEffect(() => {
     setHighlightedIndex(0);
@@ -408,6 +421,21 @@ const ChannelList = ({
             </span>
           </div>
           <div className="channel-list-top-actions">
+            {!proxyEnabled && isHttpsPage() && (
+              <button
+                className={`https-filter-btn ${httpsOnly ? "active" : ""}`}
+                onClick={() => setHttpsOnly((prev) => !prev)}
+                title={
+                  httpsOnly
+                    ? "Showing HTTPS streams only (click to show all streams)"
+                    : "Hide http:// streams blocked on HTTPS pages"
+                }
+                aria-pressed={httpsOnly}
+              >
+                <Lock size={12} />
+                <span>HTTPS</span>
+              </button>
+            )}
             {hiddenChannelIds.size > 0 && (
               <button
                 className="icon-btn"
@@ -576,8 +604,15 @@ const ChannelList = ({
             {(searchQuery ||
               selectedCategory !== "all" ||
               selectedCountry !== "all" ||
-              activeTab !== "all") && (
-              <button className="btn-secondary btn-sm" onClick={resetFilters}>
+              activeTab !== "all" ||
+              applyHttpsFilter) && (
+              <button
+                className="btn-secondary btn-sm"
+                onClick={() => {
+                  resetFilters();
+                  if (applyHttpsFilter) setHttpsOnly(false);
+                }}
+              >
                 Reset Filters
               </button>
             )}

@@ -1,8 +1,14 @@
 import { useState, useCallback, useMemo } from "react";
 import { WatchStateContext } from "../hooks/useWatchState";
+import {
+  isStaticDeployment,
+  getApiBaseUrl,
+  setCustomApiBaseUrl,
+} from "../utils/deployment";
 
 const CONTINUE_WATCHING_KEY = "iptv_continue_watching";
 const FAVORITES_KEY = "iptv-favorites";
+const HTTPS_ONLY_KEY = "iptv-https-only";
 
 function loadJsonArray(key) {
   try {
@@ -22,6 +28,33 @@ export const WatchStateProvider = ({ children }) => {
   const [favorites, setFavorites] = useState(() => loadJsonArray(FAVORITES_KEY));
   const [deadChannelIds, setDeadChannelIds] = useState(() => new Set());
   const [hiddenChannelIds, setHiddenChannelIds] = useState(() => new Set());
+  const [apiBaseUrl, setApiBaseUrl] = useState(() => getApiBaseUrl());
+  const [httpsOnly, setHttpsOnlyState] = useState(() => {
+    try {
+      return localStorage.getItem(HTTPS_ONLY_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+
+  const updateApiBaseUrl = useCallback((nextUrl) => {
+    setCustomApiBaseUrl(nextUrl);
+    setApiBaseUrl(getApiBaseUrl());
+  }, []);
+
+  const setHttpsOnly = useCallback((nextValue) => {
+    setHttpsOnlyState((prev) => {
+      const resolved = typeof nextValue === "function" ? nextValue(prev) : Boolean(nextValue);
+      try {
+        localStorage.setItem(HTTPS_ONLY_KEY, String(resolved));
+      } catch {
+        // Ignore storage errors
+      }
+      return resolved;
+    });
+  }, []);
+
+  const proxyEnabled = !isStaticDeployment || Boolean(apiBaseUrl);
 
   const addToContinueWatching = useCallback((channel) => {
     const resolvedId = channel?.id || channel?.url;
@@ -147,6 +180,11 @@ export const WatchStateProvider = ({ children }) => {
       hiddenChannelIds,
       hideChannel,
       resetHiddenChannels,
+      apiBaseUrl,
+      updateApiBaseUrl,
+      proxyEnabled,
+      httpsOnly,
+      setHttpsOnly,
     }),
     [
       continueWatching,
@@ -163,6 +201,11 @@ export const WatchStateProvider = ({ children }) => {
       hiddenChannelIds,
       hideChannel,
       resetHiddenChannels,
+      apiBaseUrl,
+      updateApiBaseUrl,
+      proxyEnabled,
+      httpsOnly,
+      setHttpsOnly,
     ]
   );
 
