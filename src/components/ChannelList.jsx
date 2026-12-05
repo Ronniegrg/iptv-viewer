@@ -46,6 +46,7 @@ const ChannelList = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [selectedCountry, setSelectedCountry] = useState("all");
+  const [selectedLanguage, setSelectedLanguage] = useState("all");
   const [viewMode, setViewMode] = useState("list");
   const [activeTab, setActiveTab] = useState("all"); // 'all' | 'favorites' | 'recent'
   const [modalChannel, setModalChannel] = useState(null);
@@ -140,11 +141,32 @@ const ChannelList = ({
   );
 
   const countries = useMemo(() => {
-    const set = new Set();
+    const counts = new Map();
     visibleChannels.forEach((ch) => {
-      if (ch.country) set.add(ch.country);
+      if (ch.country) {
+        counts.set(ch.country, (counts.get(ch.country) || 0) + 1);
+      }
     });
-    return Array.from(set).sort();
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, count]) => ({ name, count }));
+  }, [visibleChannels]);
+
+  const languages = useMemo(() => {
+    const counts = new Map();
+    visibleChannels.forEach((ch) => {
+      if (!ch.language) return;
+      const parts = ch.language
+        .split(/[,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      parts.forEach((lang) => {
+        counts.set(lang, (counts.get(lang) || 0) + 1);
+      });
+    });
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, count]) => ({ name, count }));
   }, [visibleChannels]);
 
   const filteredChannels = useMemo(() => {
@@ -166,6 +188,16 @@ const ChannelList = ({
       );
     }
 
+    if (selectedLanguage !== "all") {
+      filtered = filtered.filter((channel) => {
+        if (!channel.language) return false;
+        return channel.language
+          .split(/[,;]+/)
+          .map((s) => s.trim())
+          .includes(selectedLanguage);
+      });
+    }
+
     if (activeTab === "favorites") {
       filtered = filtered.filter((channel) => favoriteSet.has(channel.id));
     } else if (activeTab === "recent") {
@@ -176,12 +208,32 @@ const ChannelList = ({
         .filter(Boolean);
     }
 
+    const compareFieldWithEmptyLast = (aVal, bVal, aTitle, bTitle) => {
+      const aClean = (aVal || "").trim();
+      const bClean = (bVal || "").trim();
+      if (!aClean && !bClean) return aTitle.localeCompare(bTitle);
+      if (!aClean) return 1;
+      if (!bClean) return -1;
+      const primary = aClean.localeCompare(bClean);
+      return primary !== 0 ? primary : aTitle.localeCompare(bTitle);
+    };
+
     if (sortOption === "title-az") {
       filtered = [...filtered].sort((a, b) => a.title.localeCompare(b.title));
     } else if (sortOption === "title-za") {
       filtered = [...filtered].sort((a, b) => b.title.localeCompare(a.title));
     } else if (sortOption === "group") {
-      filtered = [...filtered].sort((a, b) => a.group.localeCompare(b.group));
+      filtered = [...filtered].sort((a, b) =>
+        compareFieldWithEmptyLast(a.group, b.group, a.title, b.title)
+      );
+    } else if (sortOption === "country") {
+      filtered = [...filtered].sort((a, b) =>
+        compareFieldWithEmptyLast(a.country, b.country, a.title, b.title)
+      );
+    } else if (sortOption === "language") {
+      filtered = [...filtered].sort((a, b) =>
+        compareFieldWithEmptyLast(a.language, b.language, a.title, b.title)
+      );
     }
 
     return filtered;
@@ -191,6 +243,7 @@ const ChannelList = ({
     fuseSearcher,
     selectedCategory,
     selectedCountry,
+    selectedLanguage,
     activeTab,
     favoriteSet,
     continueWatching,
@@ -277,6 +330,7 @@ const ChannelList = ({
     searchQuery,
     selectedCategory,
     selectedCountry,
+    selectedLanguage,
     activeTab,
     sortOption,
   ]);
@@ -389,6 +443,7 @@ const ChannelList = ({
     setSearchQuery("");
     setSelectedCategory("all");
     setSelectedCountry("all");
+    setSelectedLanguage("all");
     setActiveTab("all");
     setSortOption("default");
   };
@@ -568,9 +623,25 @@ const ChannelList = ({
               aria-label="Filter by country"
             >
               <option value="all">All Countries</option>
-              {countries.map((country) => (
-                <option key={country} value={country}>
-                  {country}
+              {countries.map(({ name, count }) => (
+                <option key={name} value={name}>
+                  {name} ({count})
+                </option>
+              ))}
+            </select>
+          )}
+
+          {languages.length > 0 && (
+            <select
+              value={selectedLanguage}
+              onChange={(e) => setSelectedLanguage(e.target.value)}
+              className="filter-select"
+              aria-label="Filter by language"
+            >
+              <option value="all">All Languages</option>
+              {languages.map(({ name, count }) => (
+                <option key={name} value={name}>
+                  {name} ({count})
                 </option>
               ))}
             </select>
@@ -586,6 +657,8 @@ const ChannelList = ({
             <option value="title-az">Name (A–Z)</option>
             <option value="title-za">Name (Z–A)</option>
             <option value="group">By Category</option>
+            <option value="country">By Country</option>
+            <option value="language">By Language</option>
           </select>
         </div>
       </div>
@@ -600,11 +673,12 @@ const ChannelList = ({
                 ? "Star channels in the directory to build your favorites list."
                 : activeTab === "recent"
                   ? "Channels you watch will appear here for quick switching."
-                  : "Adjust your search query or category filter."}
+                  : "Adjust your search query or filters."}
             </p>
             {(searchQuery ||
               selectedCategory !== "all" ||
               selectedCountry !== "all" ||
+              selectedLanguage !== "all" ||
               activeTab !== "all" ||
               applyHttpsFilter) && (
               <button

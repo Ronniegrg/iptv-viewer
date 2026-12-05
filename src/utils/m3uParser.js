@@ -3,8 +3,303 @@ import Fuse from "fuse.js";
 /**
  * M3U Playlist Parser & Search Utilities
  * Parses M3U/M3U8 playlists with deterministic portable channel IDs,
- * playlist-level EPG URLs, and Fuse.js fuzzy search.
+ * playlist-level EPG URLs, country/language extraction, and Fuse.js fuzzy search.
  */
+
+let regionDisplayNames = null;
+try {
+  if (typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function") {
+    regionDisplayNames = new Intl.DisplayNames(["en"], { type: "region" });
+  }
+} catch {
+  regionDisplayNames = null;
+}
+
+const COUNTRY_PRIMARY_LANGUAGE = {
+  AE: "Arabic",
+  AF: "Persian",
+  AL: "Albanian",
+  AM: "Armenian",
+  AR: "Spanish",
+  AT: "German",
+  AU: "English",
+  AZ: "Azerbaijani",
+  BA: "Bosnian",
+  BD: "Bengali",
+  BE: "Dutch",
+  BG: "Bulgarian",
+  BH: "Arabic",
+  BO: "Spanish",
+  BR: "Portuguese",
+  BY: "Belarusian",
+  CA: "English",
+  CH: "German",
+  CL: "Spanish",
+  CN: "Chinese",
+  CO: "Spanish",
+  CR: "Spanish",
+  CU: "Spanish",
+  CY: "Greek",
+  CZ: "Czech",
+  DE: "German",
+  DK: "Danish",
+  DO: "Spanish",
+  DZ: "Arabic",
+  EC: "Spanish",
+  EE: "Estonian",
+  EG: "Arabic",
+  ES: "Spanish",
+  ET: "Amharic",
+  FI: "Finnish",
+  FR: "French",
+  GB: "English",
+  GE: "Georgian",
+  GH: "English",
+  GR: "Greek",
+  GT: "Spanish",
+  HK: "Chinese",
+  HN: "Spanish",
+  HR: "Croatian",
+  HU: "Hungarian",
+  ID: "Indonesian",
+  IE: "English",
+  IL: "Hebrew",
+  IN: "Hindi",
+  IQ: "Arabic",
+  IR: "Persian",
+  IS: "Icelandic",
+  IT: "Italian",
+  JM: "English",
+  JO: "Arabic",
+  JP: "Japanese",
+  KE: "Swahili",
+  KH: "Khmer",
+  KR: "Korean",
+  KW: "Arabic",
+  KZ: "Kazakh",
+  LB: "Arabic",
+  LK: "Sinhala",
+  LT: "Lithuanian",
+  LU: "French",
+  LV: "Latvian",
+  LY: "Arabic",
+  MA: "Arabic",
+  MD: "Romanian",
+  ME: "Serbian",
+  MK: "Macedonian",
+  MN: "Mongolian",
+  MX: "Spanish",
+  MY: "Malay",
+  NG: "English",
+  NI: "Spanish",
+  NL: "Dutch",
+  NO: "Norwegian",
+  NP: "Nepali",
+  NZ: "English",
+  OM: "Arabic",
+  PA: "Spanish",
+  PE: "Spanish",
+  PH: "Filipino",
+  PK: "Urdu",
+  PL: "Polish",
+  PR: "Spanish",
+  PS: "Arabic",
+  PT: "Portuguese",
+  PY: "Spanish",
+  QA: "Arabic",
+  RO: "Romanian",
+  RS: "Serbian",
+  RU: "Russian",
+  SA: "Arabic",
+  SD: "Arabic",
+  SE: "Swedish",
+  SG: "English",
+  SI: "Slovenian",
+  SK: "Slovak",
+  SO: "Somali",
+  SV: "Spanish",
+  SY: "Arabic",
+  TH: "Thai",
+  TN: "Arabic",
+  TR: "Turkish",
+  TW: "Chinese",
+  TZ: "Swahili",
+  UA: "Ukrainian",
+  UG: "English",
+  US: "English",
+  UY: "Spanish",
+  UZ: "Uzbek",
+  VE: "Spanish",
+  VN: "Vietnamese",
+  YE: "Arabic",
+  ZA: "English",
+};
+
+const KNOWN_LANGUAGES = new Set([
+  "afrikaans",
+  "albanian",
+  "amharic",
+  "arabic",
+  "armenian",
+  "azerbaijani",
+  "basque",
+  "belarusian",
+  "bengali",
+  "bosnian",
+  "bulgarian",
+  "burmese",
+  "catalan",
+  "chinese",
+  "croatian",
+  "czech",
+  "danish",
+  "dutch",
+  "english",
+  "estonian",
+  "filipino",
+  "finnish",
+  "french",
+  "galician",
+  "georgian",
+  "german",
+  "greek",
+  "gujarati",
+  "hebrew",
+  "hindi",
+  "hungarian",
+  "icelandic",
+  "indonesian",
+  "irish",
+  "italian",
+  "japanese",
+  "kannada",
+  "kazakh",
+  "khmer",
+  "korean",
+  "kurdish",
+  "latvian",
+  "lithuanian",
+  "macedonian",
+  "malay",
+  "malayalam",
+  "mandarin",
+  "marathi",
+  "mongolian",
+  "nepali",
+  "norwegian",
+  "pashto",
+  "persian",
+  "polish",
+  "portuguese",
+  "punjabi",
+  "romanian",
+  "russian",
+  "serbian",
+  "sinhala",
+  "slovak",
+  "slovenian",
+  "somali",
+  "spanish",
+  "swahili",
+  "swedish",
+  "tagalog",
+  "tamil",
+  "telugu",
+  "thai",
+  "turkish",
+  "ukrainian",
+  "urdu",
+  "uzbek",
+  "vietnamese",
+  "welsh",
+]);
+
+function normalizeTitleWord(value) {
+  const trimmed = (value || "").trim();
+  if (!trimmed) return "";
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+function extractCountryCodeFromTvgId(tvgId) {
+  if (!tvgId || typeof tvgId !== "string") return "";
+  const match = tvgId.trim().match(/\.([a-z]{2,3})(?:@[^.\s]+)?$/i);
+  if (!match) return "";
+  const raw = match[1].toUpperCase();
+  if (raw === "UK") return "GB";
+  if (raw === "INT") return "INT";
+  if (raw.length !== 2) return "";
+  if (/^(X[A-Z]|Q[M-Z]|ZZ|AA)$/.test(raw)) return "";
+  return raw;
+}
+
+function resolveCountryName(code) {
+  if (!code) return "";
+  const upper = code.toUpperCase() === "UK" ? "GB" : code.toUpperCase();
+  if (upper === "INT") return "International";
+  if (!/^[A-Z]{2}$/.test(upper)) return "";
+  if (regionDisplayNames) {
+    try {
+      const label = regionDisplayNames.of(upper);
+      if (label && label !== upper && !/unknown region/i.test(label)) {
+        return label;
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  return upper;
+}
+
+function normalizeCountryMetadata(rawCountry, tvgId) {
+  const cleaned = (rawCountry || "").trim();
+  if (cleaned) {
+    const primary = cleaned.split(/[;,]+/)[0]?.trim() || "";
+    if (/^[a-z]{2}$/i.test(primary) || /^uk$/i.test(primary)) {
+      const code = primary.toUpperCase() === "UK" ? "GB" : primary.toUpperCase();
+      return {
+        country: resolveCountryName(code) || primary.toUpperCase(),
+        countryCode: code,
+      };
+    }
+    return {
+      country: primary,
+      countryCode: "",
+    };
+  }
+
+  const inferredCode = extractCountryCodeFromTvgId(tvgId);
+  if (!inferredCode) {
+    return { country: "", countryCode: "" };
+  }
+  return {
+    country: resolveCountryName(inferredCode),
+    countryCode: inferredCode,
+  };
+}
+
+function normalizeLanguageMetadata(rawLanguage, group, countryCode) {
+  const cleaned = (rawLanguage || "").trim();
+  if (cleaned) {
+    const parts = cleaned
+      .split(/[;,/]+/)
+      .map((item) => normalizeTitleWord(item))
+      .filter(Boolean);
+    if (parts.length > 0) {
+      return Array.from(new Set(parts)).join(", ");
+    }
+  }
+
+  const groupFirst = (group || "").split(/[;,]+/)[0]?.trim() || "";
+  if (groupFirst && KNOWN_LANGUAGES.has(groupFirst.toLowerCase())) {
+    return normalizeTitleWord(groupFirst);
+  }
+
+  if (countryCode && COUNTRY_PRIMARY_LANGUAGE[countryCode]) {
+    return COUNTRY_PRIMARY_LANGUAGE[countryCode];
+  }
+
+  return "";
+}
 
 function hashUrl(str) {
   let h1 = 0x811c9dc5;
@@ -49,6 +344,13 @@ export function parseM3U(content) {
             (!extinfData.group || extinfData.group === "Uncategorized")
           ) {
             extinfData.group = grp;
+            if (!extinfData.language) {
+              extinfData.language = normalizeLanguageMetadata(
+                "",
+                grp,
+                extinfData.countryCode
+              );
+            }
           }
         }
         j++;
@@ -85,6 +387,7 @@ function parseExtinf(extinf) {
       logo: "",
       group: "Uncategorized",
       country: "",
+      countryCode: "",
       language: "",
       tvgId: "",
       tvgName: "",
@@ -96,14 +399,30 @@ function parseExtinf(extinf) {
   const title = content.substring(commaIndex + 1).trim();
   const metadata = parseMetadata(metadataStr);
 
+  const tvgId = metadata["tvg-id"] || "";
+  const group = metadata["group-title"] || metadata.group || "Uncategorized";
+  const { country, countryCode } = normalizeCountryMetadata(
+    metadata["tvg-country"] || metadata.country,
+    tvgId
+  );
+  const language = normalizeLanguageMetadata(
+    metadata["tvg-language"] ||
+      metadata.language ||
+      metadata["tvg-lang"] ||
+      metadata.lang,
+    group,
+    countryCode
+  );
+
   return {
     title: title || metadata["tvg-name"] || "Unknown Channel",
     duration: metadata.duration || -1,
     logo: metadata["tvg-logo"] || metadata.logo || "",
-    group: metadata["group-title"] || metadata.group || "Uncategorized",
-    country: metadata["tvg-country"] || metadata.country || "",
-    language: metadata["tvg-language"] || metadata.language || "",
-    tvgId: metadata["tvg-id"] || "",
+    group,
+    country,
+    countryCode,
+    language,
+    tvgId,
     tvgName: metadata["tvg-name"] || "",
     radio: metadata.radio === "true",
   };
@@ -167,7 +486,8 @@ export function searchChannels(channels, query, fuseInstance) {
       (channel) =>
         channel.title?.toLowerCase().includes(searchTerm) ||
         channel.group?.toLowerCase().includes(searchTerm) ||
-        channel.country?.toLowerCase().includes(searchTerm)
+        channel.country?.toLowerCase().includes(searchTerm) ||
+        channel.language?.toLowerCase().includes(searchTerm)
     );
   }
 
