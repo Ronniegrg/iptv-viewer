@@ -52,7 +52,7 @@ function playerReducer(state, action) {
         ...state,
         isLoading: true,
         hasError: false,
-        isPlaying: false,
+        isPlaying: true,
         errorDetails: null,
       };
     case "SET_PLAYING":
@@ -75,7 +75,7 @@ function playerReducer(state, action) {
     case "SET_BUFFERING":
       return { ...state, isLoading: true };
     case "SET_BUFFER_END":
-      return { ...state, isLoading: false };
+      return { ...state, isLoading: false, isPlaying: true };
     case "SET_ERROR":
       return {
         ...state,
@@ -89,6 +89,7 @@ function playerReducer(state, action) {
         ...state,
         isLoading: true,
         hasError: false,
+        isPlaying: true,
         errorDetails: null,
         retryCount: state.retryCount + 1,
       };
@@ -174,6 +175,37 @@ const VideoPlayer = ({
   const [showChannelInfoOverlay, setShowChannelInfoOverlay] = useState(false);
   const channelInfoTimeoutRef = useRef(null);
 
+  const nudgeToBuffered = useCallback(() => {
+    const internal = videoRef.current?.getInternalPlayer();
+    if (!internal || !internal.buffered || internal.buffered.length === 0) {
+      return false;
+    }
+    const ct = internal.currentTime || 0;
+    for (let i = 0; i < internal.buffered.length; i++) {
+      const start = internal.buffered.start(i);
+      const end = internal.buffered.end(i);
+      if (ct < start - 0.05 && end - start > 0.2) {
+        internal.currentTime = start + 0.05;
+        internal.play?.().catch(() => {});
+        return true;
+      }
+      if (
+        ct >= start &&
+        ct <= end &&
+        end - ct < 0.25 &&
+        i + 1 < internal.buffered.length
+      ) {
+        const nextStart = internal.buffered.start(i + 1);
+        if (nextStart - ct < 8) {
+          internal.currentTime = nextStart + 0.05;
+          internal.play?.().catch(() => {});
+          return true;
+        }
+      }
+    }
+    return false;
+  }, []);
+
   const handleError = useCallback(
     (error, data, hlsInstance, hlsGlobal) => {
       if (error?.name === "NotAllowedError") {
@@ -188,6 +220,13 @@ const VideoPlayer = ({
 
       if (error === "hlsError" && data) {
         if (!data.fatal) {
+          if (
+            data.details === "bufferStalledError" ||
+            data.details === "bufferNudgeOnStall" ||
+            data.details === "bufferSeekOverHole"
+          ) {
+            nudgeToBuffered();
+          }
           return;
         }
         if (
@@ -244,7 +283,7 @@ const VideoPlayer = ({
         onError(normalizedError);
       }
     },
-    [channel, onError, markChannelDead]
+    [channel, onError, markChannelDead, nudgeToBuffered]
   );
 
   // Reset player state when channel changes
@@ -297,6 +336,9 @@ const VideoPlayer = ({
     }
 
     if (Array.isArray(hls.audioTracks) && hls.audioTracks.length > 0) {
+      if (hls.audioTrack === -1) {
+        hls.audioTrack = 0;
+      }
       setAudioTracks(
         hls.audioTracks.map((track, idx) => ({
           index: idx,
@@ -410,6 +452,22 @@ const VideoPlayer = ({
       }
     };
   }, []);
+
+  // Watchdog to unstick streams paused on A/V PTS offset or initial buffer holes
+  useEffect(() => {
+    if (!channel || !state.isPlaying || state.hasError) return;
+    const intervalId = setInterval(() => {
+      const internal = videoRef.current?.getInternalPlayer();
+      if (!internal) return;
+      if (internal.readyState <= 2) {
+        nudgeToBuffered();
+      }
+      if (internal.paused && internal.readyState >= 2) {
+        internal.play?.().catch(() => {});
+      }
+    }, 1500);
+    return () => clearInterval(intervalId);
+  }, [channel, state.isPlaying, state.hasError, nudgeToBuffered]);
 
   // Stream loading timeout (15s)
   useEffect(() => {
@@ -828,10 +886,12 @@ const VideoPlayer = ({
       >
         {!hasError && (
           <ReactPlayer
+            key={`${channel?.id || channel?.url}-${retryCount}`}
             ref={videoRef}
             url={getProxiedUrl(channel?.url)}
             playing={state.isPlaying}
             onReady={handleReady}
+            onPlay={handleBufferEnd}
             onBuffer={handleBuffer}
             onBufferEnd={handleBufferEnd}
             onError={handleError}
@@ -843,6 +903,7 @@ const VideoPlayer = ({
             volume={volume}
             config={{
               file: {
+                hlsVersion: "1.5.18",
                 forceHLS:
                   !isEmbedPlatform(channel?.url) &&
                   (/\.m3u8(\?|#|$)/i.test(channel?.url || "") ||
@@ -856,10 +917,18 @@ const VideoPlayer = ({
                 hlsOptions: {
                   enableWorker: true,
                   lowLatencyMode: false,
+                  startFragPrefetch: true,
+                  maxBufferHole: 5,
+                  maxFragLookUpTolerance: 0.5,
+                  nudgeOffset: 0.2,
+                  nudgeMaxRetry: 10,
+                  liveSyncDurationCount: 3,
+                  liveMaxLatencyDurationCount: 10,
+                  backBufferLength: 30,
                   manifestLoadingTimeOut: 15000,
-                  manifestLoadingMaxRetry: 2,
+                  manifestLoadingMaxRetry: 3,
                   fragLoadingTimeOut: 20000,
-                  fragLoadingMaxRetry: 2,
+                  fragLoadingMaxRetry: 3,
                 },
               },
             }}
