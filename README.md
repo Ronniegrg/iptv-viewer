@@ -89,7 +89,7 @@ src/
 
 ## 🚀 Deployment
 
-This project is automatically deployed to GitHub Pages using GitHub Actions. Every push to the `main` branch triggers a new deployment. The deployment workflow is defined in `.github/workflows/deploy.yml`. GitHub Pages is static hosting, so playlists and streams must allow direct cross-origin browser requests (CORS); server-side URL proxying is available when running the Express app instead.
+This project is automatically deployed to GitHub Pages using GitHub Actions. Every push to the `main` branch triggers a new deployment. The deployment workflow is defined in `.github/workflows/deploy.yml`. GitHub Pages is static hosting, so it uses the public CORS fallback for playlists and streams when no Express proxy is configured. For private, restricted, or consistently reliable proxying, deploy `server.ts` and set the `VITE_API_BASE_URL` repository variable to the Express server URL.
 
 **Live Application:** [https://ronniegrg.github.io/iptv-viewer/](https://ronniegrg.github.io/iptv-viewer/)
 

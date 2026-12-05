@@ -7,6 +7,9 @@ export const envApiBaseUrl = (import.meta.env.VITE_API_BASE_URL || "")
   .trim()
   .replace(/\/+$/, "");
 
+export const publicCorsProxyUrl =
+  "https://api.allorigins.win/raw?url=";
+
 export function isHttpsPage() {
   return (
     typeof window !== "undefined" && window.location.protocol === "https:"
@@ -53,6 +56,11 @@ export const shouldUseServerProxy = hasServerProxy();
 export function buildApiUrl(path) {
   const base = getApiBaseUrl();
   return base ? `${base}${path}` : path;
+}
+
+export function buildPublicProxyUrl(targetUrl) {
+  if (!targetUrl) return targetUrl;
+  return `${publicCorsProxyUrl}${encodeURIComponent(targetUrl)}`;
 }
 
 /**

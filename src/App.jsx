@@ -9,7 +9,12 @@ import LoadingSpinner from "./components/LoadingSpinner";
 import ErrorBoundary from "./components/ErrorBoundary";
 import ContinueWatching from "./components/ContinueWatching";
 import { getErrorDetails } from "./utils/errorHandler";
-import { buildApiUrl, isHttpsPage } from "./utils/deployment";
+import {
+  buildApiUrl,
+  buildPublicProxyUrl,
+  isHttpsPage,
+  isStaticDeployment,
+} from "./utils/deployment";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import {
   PanelLeft,
@@ -169,17 +174,38 @@ function AppContent() {
       // Fall through to the server-side proxy when one is available.
     }
 
-    if (!proxyEnabled) {
+    if (proxyEnabled) {
+      const proxyResponse = await axios.get(
+        buildApiUrl(`/api/playlist?url=${encodeURIComponent(url)}`),
+        { timeout: 15000, responseType: "text" }
+      );
+      return proxyResponse.data;
+    }
+
+    if (!isStaticDeployment) {
       throw new Error(
         "This playlist could not be fetched directly. GitHub Pages requires playlist URLs that allow cross-origin requests (CORS)."
       );
     }
 
-    const proxyResponse = await axios.get(
-      buildApiUrl(`/api/playlist?url=${encodeURIComponent(url)}`),
-      { timeout: 15000, responseType: "text" }
+    try {
+      const publicProxyResponse = await axios.get(
+        buildPublicProxyUrl(url),
+        { timeout: 15000, responseType: "text" }
+      );
+      if (
+        typeof publicProxyResponse.data === "string" &&
+        publicProxyResponse.data.trim()
+      ) {
+        return publicProxyResponse.data;
+      }
+    } catch {
+      // Preserve the existing user-facing CORS error below.
+    }
+
+    throw new Error(
+      "This playlist could not be fetched directly or through the public fallback proxy."
     );
-    return proxyResponse.data;
   }, [proxyEnabled]);
 
   const applyLoadedPlaylist = useCallback(
