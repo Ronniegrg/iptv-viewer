@@ -1,6 +1,12 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import axios from "axios";
-import { parseM3U, extractPlaylistEpgUrl } from "./utils/m3uParser";
+import {
+  parseM3U,
+  extractPlaylistEpgUrl,
+  createChannelSearcher,
+  getVisibleChannels,
+  filterAndSortChannels,
+} from "./utils/m3uParser";
 import { WatchStateProvider } from "./context/WatchStateContext";
 import { useWatchState } from "./hooks/useWatchState";
 import VideoPlayer from "./components/VideoPlayer";
@@ -159,10 +165,14 @@ function AppContent() {
     proxyEnabled,
     httpsOnly,
     favorites,
+    favoriteSet,
+    continueWatching,
     replaceFavorites,
     replaceHiddenChannels,
     apiBaseUrl,
     updateApiBaseUrl,
+    channelFilters,
+    resetChannelFilters,
   } = useWatchState();
 
   const [channels, setChannels] = useState([]);
@@ -308,6 +318,7 @@ function AppContent() {
       const detectedEpg = extractPlaylistEpgUrl(rawText);
       setEpgUrl(detectedEpg);
       setChannels(parsedChannels);
+      resetChannelFilters();
 
       let initialChannel = parsedChannels[0];
       if (options.restoreLastChannel) {
@@ -377,7 +388,7 @@ function AppContent() {
 
       setShowPlaylistModal(false);
     },
-    [savePlaylistEntry]
+    [savePlaylistEntry, resetChannelFilters]
   );
 
   const loadPlaylistUrl = useCallback(
@@ -445,91 +456,101 @@ function AppContent() {
 
   const showChannelList = useCallback(() => setIsChannelListVisible(true), []);
 
+  const applyHttpsFilter = httpsOnly && !proxyEnabled && isHttpsPage();
+
+  const visibleChannels = useMemo(
+    () => getVisibleChannels(channels, hiddenChannelIds, applyHttpsFilter),
+    [channels, hiddenChannelIds, applyHttpsFilter]
+  );
+
+  const fuseSearcher = useMemo(
+    () => createChannelSearcher(visibleChannels),
+    [visibleChannels]
+  );
+
+  const filteredNavigationChannels = useMemo(
+    () =>
+      filterAndSortChannels({
+        visibleChannels,
+        fuseSearcher,
+        filters: channelFilters,
+        favoriteSet,
+        continueWatching,
+      }),
+    [
+      visibleChannels,
+      fuseSearcher,
+      channelFilters,
+      favoriteSet,
+      continueWatching,
+    ]
+  );
+
+  const navigationChannels = useMemo(() => {
+    if (filteredNavigationChannels.length > 0) {
+      return filteredNavigationChannels;
+    }
+    if (visibleChannels.length > 0) {
+      return visibleChannels;
+    }
+    return channels;
+  }, [filteredNavigationChannels, visibleChannels, channels]);
+
   const handleNextChannel = useCallback(() => {
-    if (!channels.length || !selectedChannel) return;
-    const currentIndex = channels.findIndex(
+    if (!navigationChannels.length || !selectedChannel) return;
+    const currentIndex = navigationChannels.findIndex(
       (ch) => ch.id === selectedChannel.id
     );
-    const start = currentIndex >= 0 ? currentIndex : 0;
-    const skipInsecure = httpsOnly && !proxyEnabled && isHttpsPage();
+    const start = currentIndex >= 0 ? currentIndex : -1;
 
-    for (let offset = 1; offset <= channels.length; offset++) {
-      const candidate = channels[(start + offset) % channels.length];
+    for (let offset = 1; offset <= navigationChannels.length; offset++) {
+      const candidate =
+        navigationChannels[(start + offset) % navigationChannels.length];
       if (candidate.id === selectedChannel.id) continue;
-      if (skipInsecure && /^http:\/\//i.test((candidate.url || "").trim())) {
-        continue;
-      }
-      if (
-        !hiddenChannelIds.has(candidate.id) &&
-        !deadChannelIds.has(candidate.id)
-      ) {
+      if (!deadChannelIds.has(candidate.id)) {
         setSelectedChannel(candidate);
         return;
       }
     }
-    for (let offset = 1; offset <= channels.length; offset++) {
-      const candidate = channels[(start + offset) % channels.length];
+    for (let offset = 1; offset <= navigationChannels.length; offset++) {
+      const candidate =
+        navigationChannels[(start + offset) % navigationChannels.length];
       if (candidate.id === selectedChannel.id) continue;
-      if (skipInsecure && /^http:\/\//i.test((candidate.url || "").trim())) {
-        continue;
-      }
-      if (!hiddenChannelIds.has(candidate.id)) {
-        setSelectedChannel(candidate);
-        return;
-      }
+      setSelectedChannel(candidate);
+      return;
     }
-  }, [
-    channels,
-    selectedChannel,
-    hiddenChannelIds,
-    deadChannelIds,
-    httpsOnly,
-    proxyEnabled,
-  ]);
+  }, [navigationChannels, selectedChannel, deadChannelIds]);
 
   const handlePreviousChannel = useCallback(() => {
-    if (!channels.length || !selectedChannel) return;
-    const currentIndex = channels.findIndex(
+    if (!navigationChannels.length || !selectedChannel) return;
+    const currentIndex = navigationChannels.findIndex(
       (ch) => ch.id === selectedChannel.id
     );
     const start = currentIndex >= 0 ? currentIndex : 0;
-    const skipInsecure = httpsOnly && !proxyEnabled && isHttpsPage();
 
-    for (let offset = 1; offset <= channels.length; offset++) {
+    for (let offset = 1; offset <= navigationChannels.length; offset++) {
       const candidate =
-        channels[(start - offset + channels.length) % channels.length];
+        navigationChannels[
+          (start - offset + navigationChannels.length) %
+            navigationChannels.length
+        ];
       if (candidate.id === selectedChannel.id) continue;
-      if (skipInsecure && /^http:\/\//i.test((candidate.url || "").trim())) {
-        continue;
-      }
-      if (
-        !hiddenChannelIds.has(candidate.id) &&
-        !deadChannelIds.has(candidate.id)
-      ) {
+      if (!deadChannelIds.has(candidate.id)) {
         setSelectedChannel(candidate);
         return;
       }
     }
-    for (let offset = 1; offset <= channels.length; offset++) {
+    for (let offset = 1; offset <= navigationChannels.length; offset++) {
       const candidate =
-        channels[(start - offset + channels.length) % channels.length];
+        navigationChannels[
+          (start - offset + navigationChannels.length) %
+            navigationChannels.length
+        ];
       if (candidate.id === selectedChannel.id) continue;
-      if (skipInsecure && /^http:\/\//i.test((candidate.url || "").trim())) {
-        continue;
-      }
-      if (!hiddenChannelIds.has(candidate.id)) {
-        setSelectedChannel(candidate);
-        return;
-      }
+      setSelectedChannel(candidate);
+      return;
     }
-  }, [
-    channels,
-    selectedChannel,
-    hiddenChannelIds,
-    deadChannelIds,
-    httpsOnly,
-    proxyEnabled,
-  ]);
+  }, [navigationChannels, selectedChannel, deadChannelIds]);
 
   const handleRemoveChannel = useCallback(
     (channelToRemove) => {

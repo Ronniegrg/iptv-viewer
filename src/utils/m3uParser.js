@@ -493,3 +493,107 @@ export function searchChannels(channels, query, fuseInstance) {
 
   return fuseInstance.search(trimmed).map((result) => result.item);
 }
+
+export const DEFAULT_CHANNEL_FILTERS = {
+  searchQuery: "",
+  selectedCategory: "all",
+  selectedCountry: "all",
+  selectedLanguage: "all",
+  activeTab: "all",
+  sortOption: "default",
+};
+
+export function getVisibleChannels(channels, hiddenChannelIds, applyHttpsFilter) {
+  return (channels || []).filter((ch) => {
+    if (hiddenChannelIds?.has(ch.id)) return false;
+    if (applyHttpsFilter && /^http:\/\//i.test((ch.url || "").trim())) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function compareFieldWithEmptyLast(aVal, bVal, aTitle, bTitle) {
+  const aClean = (aVal || "").trim();
+  const bClean = (bVal || "").trim();
+  if (!aClean && !bClean) return aTitle.localeCompare(bTitle);
+  if (!aClean) return 1;
+  if (!bClean) return -1;
+  const primary = aClean.localeCompare(bClean);
+  return primary !== 0 ? primary : aTitle.localeCompare(bTitle);
+}
+
+export function filterAndSortChannels({
+  visibleChannels,
+  fuseSearcher,
+  filters,
+  favoriteSet,
+  continueWatching,
+}) {
+  const {
+    searchQuery = "",
+    selectedCategory = "all",
+    selectedCountry = "all",
+    selectedLanguage = "all",
+    activeTab = "all",
+    sortOption = "default",
+  } = filters || DEFAULT_CHANNEL_FILTERS;
+
+  let filtered = searchChannels(visibleChannels, searchQuery, fuseSearcher);
+
+  filtered = filtered.filter(
+    (channel) => channel.title && channel.title !== "Undefined"
+  );
+
+  if (selectedCategory !== "all") {
+    filtered = filtered.filter(
+      (channel) => channel.group === selectedCategory
+    );
+  }
+
+  if (selectedCountry !== "all") {
+    filtered = filtered.filter(
+      (channel) => channel.country === selectedCountry
+    );
+  }
+
+  if (selectedLanguage !== "all") {
+    filtered = filtered.filter((channel) => {
+      if (!channel.language) return false;
+      return channel.language
+        .split(/[,;]+/)
+        .map((s) => s.trim())
+        .includes(selectedLanguage);
+    });
+  }
+
+  if (activeTab === "favorites") {
+    filtered = filtered.filter((channel) => favoriteSet?.has(channel.id));
+  } else if (activeTab === "recent") {
+    const byId = new Map(filtered.map((ch) => [ch.id, ch]));
+    const byUrl = new Map(filtered.map((ch) => [ch.url, ch]));
+    filtered = (continueWatching || [])
+      .map((item) => byId.get(item.channelId) || byUrl.get(item.channelUrl))
+      .filter(Boolean);
+  }
+
+  if (sortOption === "title-az") {
+    filtered = [...filtered].sort((a, b) => a.title.localeCompare(b.title));
+  } else if (sortOption === "title-za") {
+    filtered = [...filtered].sort((a, b) => b.title.localeCompare(a.title));
+  } else if (sortOption === "group") {
+    filtered = [...filtered].sort((a, b) =>
+      compareFieldWithEmptyLast(a.group, b.group, a.title, b.title)
+    );
+  } else if (sortOption === "country") {
+    filtered = [...filtered].sort((a, b) =>
+      compareFieldWithEmptyLast(a.country, b.country, a.title, b.title)
+    );
+  } else if (sortOption === "language") {
+    filtered = [...filtered].sort((a, b) =>
+      compareFieldWithEmptyLast(a.language, b.language, a.title, b.title)
+    );
+  }
+
+  return filtered;
+}

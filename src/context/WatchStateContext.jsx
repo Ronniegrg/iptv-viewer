@@ -5,6 +5,7 @@ import {
   getApiBaseUrl,
   setCustomApiBaseUrl,
 } from "../utils/deployment";
+import { DEFAULT_CHANNEL_FILTERS } from "../utils/m3uParser";
 
 const CONTINUE_WATCHING_KEY = "iptv_continue_watching";
 const FAVORITES_KEY = "iptv-favorites";
@@ -40,6 +41,7 @@ export const WatchStateProvider = ({ children }) => {
     () => new Set(loadJsonArray(HIDDEN_CHANNELS_KEY))
   );
   const [apiBaseUrl, setApiBaseUrl] = useState(() => getApiBaseUrl());
+  const [channelFilters, setChannelFilters] = useState(DEFAULT_CHANNEL_FILTERS);
   const [httpsOnly, setHttpsOnlyState] = useState(() => {
     try {
       return localStorage.getItem(HTTPS_ONLY_KEY) === "true";
@@ -47,6 +49,16 @@ export const WatchStateProvider = ({ children }) => {
       return false;
     }
   });
+
+  const updateChannelFilter = useCallback((key, value) => {
+    setChannelFilters((prev) =>
+      prev[key] === value ? prev : { ...prev, [key]: value }
+    );
+  }, []);
+
+  const resetChannelFilters = useCallback(() => {
+    setChannelFilters(DEFAULT_CHANNEL_FILTERS);
+  }, []);
 
   const updateApiBaseUrl = useCallback((nextUrl) => {
     setCustomApiBaseUrl(nextUrl);
@@ -229,6 +241,9 @@ export const WatchStateProvider = ({ children }) => {
       proxyEnabled,
       httpsOnly,
       setHttpsOnly,
+      channelFilters,
+      updateChannelFilter,
+      resetChannelFilters,
     }),
     [
       continueWatching,
@@ -253,6 +268,9 @@ export const WatchStateProvider = ({ children }) => {
       proxyEnabled,
       httpsOnly,
       setHttpsOnly,
+      channelFilters,
+      updateChannelFilter,
+      resetChannelFilters,
     ]
   );
 

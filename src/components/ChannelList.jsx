@@ -12,7 +12,8 @@ import {
 } from "lucide-react";
 import {
   createChannelSearcher,
-  searchChannels,
+  filterAndSortChannels,
+  getVisibleChannels,
   groupChannelsByCategory,
 } from "../utils/m3uParser";
 import { useWatchState } from "../hooks/useWatchState";
@@ -41,16 +42,22 @@ const ChannelList = ({
     proxyEnabled,
     httpsOnly,
     setHttpsOnly,
+    channelFilters,
+    updateChannelFilter,
+    resetChannelFilters,
   } = useWatchState();
 
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState("all");
-  const [selectedCountry, setSelectedCountry] = useState("all");
-  const [selectedLanguage, setSelectedLanguage] = useState("all");
+  const {
+    searchQuery,
+    selectedCategory,
+    selectedCountry,
+    selectedLanguage,
+    activeTab,
+    sortOption,
+  } = channelFilters;
+
   const [viewMode, setViewMode] = useState("list");
-  const [activeTab, setActiveTab] = useState("all"); // 'all' | 'favorites' | 'recent'
   const [modalChannel, setModalChannel] = useState(null);
-  const [sortOption, setSortOption] = useState("default");
 
   const [epgResult, setEpgResult] = useState({
     current: null,
@@ -114,14 +121,7 @@ const ChannelList = ({
   const applyHttpsFilter = httpsOnly && !proxyEnabled && isHttpsPage();
 
   const visibleChannels = useMemo(
-    () =>
-      channels.filter((ch) => {
-        if (hiddenChannelIds.has(ch.id)) return false;
-        if (applyHttpsFilter && /^http:\/\//i.test((ch.url || "").trim())) {
-          return false;
-        }
-        return true;
-      }),
+    () => getVisibleChannels(channels, hiddenChannelIds, applyHttpsFilter),
     [channels, hiddenChannelIds, applyHttpsFilter]
   );
 
@@ -169,86 +169,23 @@ const ChannelList = ({
       .map(([name, count]) => ({ name, count }));
   }, [visibleChannels]);
 
-  const filteredChannels = useMemo(() => {
-    let filtered = searchChannels(visibleChannels, searchQuery, fuseSearcher);
-
-    filtered = filtered.filter(
-      (channel) => channel.title && channel.title !== "Undefined"
-    );
-
-    if (selectedCategory !== "all") {
-      filtered = filtered.filter(
-        (channel) => channel.group === selectedCategory
-      );
-    }
-
-    if (selectedCountry !== "all") {
-      filtered = filtered.filter(
-        (channel) => channel.country === selectedCountry
-      );
-    }
-
-    if (selectedLanguage !== "all") {
-      filtered = filtered.filter((channel) => {
-        if (!channel.language) return false;
-        return channel.language
-          .split(/[,;]+/)
-          .map((s) => s.trim())
-          .includes(selectedLanguage);
-      });
-    }
-
-    if (activeTab === "favorites") {
-      filtered = filtered.filter((channel) => favoriteSet.has(channel.id));
-    } else if (activeTab === "recent") {
-      const byId = new Map(filtered.map((ch) => [ch.id, ch]));
-      const byUrl = new Map(filtered.map((ch) => [ch.url, ch]));
-      filtered = continueWatching
-        .map((item) => byId.get(item.channelId) || byUrl.get(item.channelUrl))
-        .filter(Boolean);
-    }
-
-    const compareFieldWithEmptyLast = (aVal, bVal, aTitle, bTitle) => {
-      const aClean = (aVal || "").trim();
-      const bClean = (bVal || "").trim();
-      if (!aClean && !bClean) return aTitle.localeCompare(bTitle);
-      if (!aClean) return 1;
-      if (!bClean) return -1;
-      const primary = aClean.localeCompare(bClean);
-      return primary !== 0 ? primary : aTitle.localeCompare(bTitle);
-    };
-
-    if (sortOption === "title-az") {
-      filtered = [...filtered].sort((a, b) => a.title.localeCompare(b.title));
-    } else if (sortOption === "title-za") {
-      filtered = [...filtered].sort((a, b) => b.title.localeCompare(a.title));
-    } else if (sortOption === "group") {
-      filtered = [...filtered].sort((a, b) =>
-        compareFieldWithEmptyLast(a.group, b.group, a.title, b.title)
-      );
-    } else if (sortOption === "country") {
-      filtered = [...filtered].sort((a, b) =>
-        compareFieldWithEmptyLast(a.country, b.country, a.title, b.title)
-      );
-    } else if (sortOption === "language") {
-      filtered = [...filtered].sort((a, b) =>
-        compareFieldWithEmptyLast(a.language, b.language, a.title, b.title)
-      );
-    }
-
-    return filtered;
-  }, [
-    visibleChannels,
-    searchQuery,
-    fuseSearcher,
-    selectedCategory,
-    selectedCountry,
-    selectedLanguage,
-    activeTab,
-    favoriteSet,
-    continueWatching,
-    sortOption,
-  ]);
+  const filteredChannels = useMemo(
+    () =>
+      filterAndSortChannels({
+        visibleChannels,
+        fuseSearcher,
+        filters: channelFilters,
+        favoriteSet,
+        continueWatching,
+      }),
+    [
+      visibleChannels,
+      fuseSearcher,
+      channelFilters,
+      favoriteSet,
+      continueWatching,
+    ]
+  );
 
   const handleChannelClick = useCallback(
     (channel) => {
@@ -440,12 +377,7 @@ const ChannelList = ({
   }, [visibleChannels, continueWatching]);
 
   const resetFilters = () => {
-    setSearchQuery("");
-    setSelectedCategory("all");
-    setSelectedCountry("all");
-    setSelectedLanguage("all");
-    setActiveTab("all");
-    setSortOption("default");
+    resetChannelFilters();
   };
 
   return (
@@ -550,7 +482,7 @@ const ChannelList = ({
             type="text"
             placeholder="Search channels (press /)"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => updateChannelFilter("searchQuery", e.target.value)}
             className="search-box-input"
             aria-label="Search channels"
             ref={externalSearchInputRef || searchInputRef}
@@ -559,7 +491,7 @@ const ChannelList = ({
           {searchQuery && (
             <button
               className="search-box-clear"
-              onClick={() => setSearchQuery("")}
+              onClick={() => updateChannelFilter("searchQuery", "")}
               title="Clear search"
               aria-label="Clear search"
             >
@@ -573,7 +505,7 @@ const ChannelList = ({
             role="tab"
             aria-selected={activeTab === "all"}
             className={`channel-tab ${activeTab === "all" ? "active" : ""}`}
-            onClick={() => setActiveTab("all")}
+            onClick={() => updateChannelFilter("activeTab", "all")}
           >
             All{" "}
             <span className="tabular-nums">
@@ -586,7 +518,7 @@ const ChannelList = ({
             className={`channel-tab ${
               activeTab === "favorites" ? "active" : ""
             }`}
-            onClick={() => setActiveTab("favorites")}
+            onClick={() => updateChannelFilter("activeTab", "favorites")}
           >
             Favorites <span className="tabular-nums">{favCount}</span>
           </button>
@@ -594,7 +526,7 @@ const ChannelList = ({
             role="tab"
             aria-selected={activeTab === "recent"}
             className={`channel-tab ${activeTab === "recent" ? "active" : ""}`}
-            onClick={() => setActiveTab("recent")}
+            onClick={() => updateChannelFilter("activeTab", "recent")}
           >
             Recent <span className="tabular-nums">{recentCount}</span>
           </button>
@@ -603,7 +535,9 @@ const ChannelList = ({
         <div className="filter-selects">
           <select
             value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
+            onChange={(e) =>
+              updateChannelFilter("selectedCategory", e.target.value)
+            }
             className="filter-select"
             aria-label="Filter by category"
           >
@@ -618,7 +552,9 @@ const ChannelList = ({
           {countries.length > 0 && (
             <select
               value={selectedCountry}
-              onChange={(e) => setSelectedCountry(e.target.value)}
+              onChange={(e) =>
+                updateChannelFilter("selectedCountry", e.target.value)
+              }
               className="filter-select"
               aria-label="Filter by country"
             >
@@ -634,7 +570,9 @@ const ChannelList = ({
           {languages.length > 0 && (
             <select
               value={selectedLanguage}
-              onChange={(e) => setSelectedLanguage(e.target.value)}
+              onChange={(e) =>
+                updateChannelFilter("selectedLanguage", e.target.value)
+              }
               className="filter-select"
               aria-label="Filter by language"
             >
@@ -649,7 +587,7 @@ const ChannelList = ({
 
           <select
             value={sortOption}
-            onChange={(e) => setSortOption(e.target.value)}
+            onChange={(e) => updateChannelFilter("sortOption", e.target.value)}
             className="filter-select"
             aria-label="Sort channels"
           >
