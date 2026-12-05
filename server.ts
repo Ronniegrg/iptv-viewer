@@ -278,6 +278,18 @@ async function getEpgIndex(epgUrl: string): Promise<EpgCacheEntry> {
 async function startServer() {
   const app = express();
 
+  app.use("/api", (req: Request, res: Response, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Range, Content-Type");
+    res.setHeader("Access-Control-Expose-Headers", "*");
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({ status: "ok" });
   });

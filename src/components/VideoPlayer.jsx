@@ -27,14 +27,15 @@ import {
   ListVideo,
   X,
   EyeOff,
+  Repeat,
 } from "lucide-react";
 import "./VideoPlayer.css";
 import ChannelList from "./ChannelList";
-import { getErrorDetails, classifyError } from "../utils/errorHandler";
+import { getErrorDetails } from "../utils/errorHandler";
 import { useContinueWatching } from "../hooks/useContinueWatching";
 import { useWatchState } from "../hooks/useWatchState";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
-import { isStaticDeployment } from "../utils/deployment";
+import { shouldUseServerProxy, buildApiUrl } from "../utils/deployment";
 
 const initialState = {
   isLoading: true,
@@ -146,7 +147,6 @@ const VideoPlayer = ({
   const videoRef = useRef(null);
   const videoWrapperRef = useRef(null);
   const timeoutRef = useRef(null);
-  const errorTimeoutRef = useRef(null);
   const controlsHideTimerRef = useRef(null);
   const searchInputRef = useRef(null);
   const searchItemRefs = useRef([]);
@@ -167,6 +167,15 @@ const VideoPlayer = ({
   const [selectedSubtitleTrack, setSelectedSubtitleTrack] = useState(-1);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
+  const [autoSkip, setAutoSkip] = useState(() => {
+    try {
+      const stored = localStorage.getItem("iptv-auto-skip");
+      return stored === null ? true : stored === "true";
+    } catch {
+      return true;
+    }
+  });
+  const [errorCountdown, setErrorCountdown] = useState(5);
 
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [searchValue, setSearchValue] = useState("");
@@ -263,8 +272,38 @@ const VideoPlayer = ({
         type: normalizedError.type,
       });
 
-      const errorType = classifyError(normalizedError);
-      const errorInfo = getErrorDetails(errorType);
+      const baseErrorInfo = getErrorDetails(normalizedError);
+      let errorInfo = baseErrorInfo;
+
+      if (!shouldUseServerProxy && channel?.url) {
+        const isHttpOnHttps =
+          typeof window !== "undefined" &&
+          window.location.protocol === "https:" &&
+          /^http:\/\//i.test(channel.url.trim());
+
+        if (isHttpOnHttps) {
+          errorInfo = {
+            ...baseErrorInfo,
+            title: "Blocked on HTTPS (Mixed Content)",
+            message:
+              "This channel uses an insecure http:// stream URL, which browsers block on HTTPS sites such as GitHub Pages.",
+            suggestion:
+              "Select an HTTPS stream, or deploy the Express proxy server and configure VITE_API_BASE_URL.",
+          };
+        } else if (
+          normalizedError.type === "networkError" ||
+          baseErrorInfo.type === "NETWORK_ERROR"
+        ) {
+          errorInfo = {
+            ...baseErrorInfo,
+            title: "Blocked by CORS or Unavailable",
+            message:
+              "GitHub Pages cannot load this stream directly because the broadcaster does not allow cross-origin (CORS) requests or the stream is offline.",
+            suggestion:
+              "Streams without CORS headers require the Express stream proxy (included when running server.ts or via VITE_API_BASE_URL).",
+          };
+        }
+      }
 
       dispatch({
         type: "SET_ERROR",
@@ -298,6 +337,7 @@ const VideoPlayer = ({
     setSelectedAudioTrack(0);
     setSubtitleTracks([]);
     setSelectedSubtitleTrack(-1);
+    setErrorCountdown(5);
 
     if (channel) {
       const validation = validateChannel(channel);
@@ -470,6 +510,20 @@ const VideoPlayer = ({
     return () => clearInterval(intervalId);
   }, [channel, state.isPlaying, state.hasError, nudgeToBuffered]);
 
+  // Persist auto-skip preference
+  useEffect(() => {
+    try {
+      localStorage.setItem("iptv-auto-skip", String(autoSkip));
+    } catch {
+      // Ignore storage failures
+    }
+  }, [autoSkip]);
+
+  const handleToggleAutoSkip = useCallback(() => {
+    setErrorCountdown(5);
+    setAutoSkip((prev) => !prev);
+  }, []);
+
   // Stream loading timeout (15s)
   useEffect(() => {
     if (channel && state.isLoading && !state.hasError) {
@@ -478,32 +532,65 @@ const VideoPlayer = ({
         if (channel?.id) {
           markChannelDead(channel.id);
         }
-        if (onTimeout) {
-          onTimeout();
+        if (autoSkip) {
+          if (onTimeout) {
+            onTimeout();
+          }
+        } else {
+          dispatch({
+            type: "SET_ERROR",
+            payload: {
+              type: "TIMEOUT_ERROR",
+              title: "Connection Timed Out",
+              message: "The stream did not respond within 15 seconds.",
+              suggestion:
+                "Auto-skip is off. Click Retry, choose Next Channel, or turn Auto-Skip back on.",
+              url: channel?.url,
+              timestamp: new Date().toISOString(),
+            },
+          });
         }
       }, 15000);
     }
     return () => {
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
     };
-  }, [channel, state.isLoading, state.hasError, onTimeout, markChannelDead]);
+  }, [
+    channel,
+    state.isLoading,
+    state.hasError,
+    autoSkip,
+    onTimeout,
+    markChannelDead,
+  ]);
 
-  // Error auto-advance timeout (5s)
+  // Error auto-advance countdown (5s) when Auto-Skip is enabled
   useEffect(() => {
-    if (state.hasError) {
-      if (errorTimeoutRef.current) clearTimeout(errorTimeoutRef.current);
-      errorTimeoutRef.current = setTimeout(() => {
+    if (!state.hasError || !autoSkip) {
+      return;
+    }
+
+    let remaining = 5;
+    const initTimer = setTimeout(() => {
+      setErrorCountdown(remaining);
+    }, 0);
+
+    const intervalId = setInterval(() => {
+      remaining -= 1;
+      setErrorCountdown(Math.max(0, remaining));
+      if (remaining <= 0) {
+        clearInterval(intervalId);
         if (onTimeout) {
           onTimeout();
         }
-      }, 5000);
-    } else if (errorTimeoutRef.current) {
-      clearTimeout(errorTimeoutRef.current);
-    }
+      }
+    }, 1000);
+
     return () => {
-      if (errorTimeoutRef.current) clearTimeout(errorTimeoutRef.current);
+      clearTimeout(initTimer);
+      clearInterval(intervalId);
     };
-  }, [state.hasError, onTimeout, channel]);
+  }, [state.hasError, autoSkip, onTimeout, channel]);
 
   // Track fullscreen state
   useEffect(() => {
@@ -729,11 +816,11 @@ const VideoPlayer = ({
     if (!url) return url;
     const trimmed = url.trim();
     if (trimmed.startsWith("/api/stream-proxy") || isEmbedPlatform(trimmed)) {
-      return trimmed;
+      return trimmed.startsWith("/api/") ? buildApiUrl(trimmed) : trimmed;
     }
     if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-      if (isStaticDeployment) return trimmed;
-      return `/api/stream-proxy?url=${encodeURIComponent(trimmed)}`;
+      if (!shouldUseServerProxy) return trimmed;
+      return buildApiUrl(`/api/stream-proxy?url=${encodeURIComponent(trimmed)}`);
     }
     return trimmed;
   };
@@ -851,6 +938,20 @@ const VideoPlayer = ({
 
         <div className="now-playing-actions">
           <button
+            className={`toolbar-btn ${autoSkip ? "active" : ""}`}
+            onClick={handleToggleAutoSkip}
+            title={
+              autoSkip
+                ? "Auto-skip is on: automatically moves to the next channel if a stream fails or times out"
+                : "Auto-skip is off: stays on the current channel if a stream fails or times out"
+            }
+            aria-label={autoSkip ? "Turn auto-skip off" : "Turn auto-skip on"}
+            aria-pressed={autoSkip}
+          >
+            <Repeat size={14} />
+            <span>{autoSkip ? "Auto-Skip On" : "Auto-Skip Off"}</span>
+          </button>
+          <button
             className="toolbar-btn"
             onClick={handleCopyChannelUrl}
             title="Copy stream URL"
@@ -957,10 +1058,32 @@ const VideoPlayer = ({
               {errorDetails?.suggestion && (
                 <p className="error-suggestion">{errorDetails.suggestion}</p>
               )}
+              <div className="error-autoskip-bar">
+                <span className="error-autoskip-text tabular-nums">
+                  {autoSkip
+                    ? errorCountdown > 0
+                      ? `Auto-skipping to next channel in ${errorCountdown}s`
+                      : "Advancing to next available channel..."
+                    : "Auto-skip is off — staying on this channel"}
+                </span>
+                <button
+                  type="button"
+                  className={`error-autoskip-toggle ${
+                    autoSkip ? "is-on" : "is-off"
+                  }`}
+                  onClick={handleToggleAutoSkip}
+                  aria-pressed={autoSkip}
+                >
+                  {autoSkip ? "Stop Auto-Skip" : "Turn Auto-Skip On"}
+                </button>
+              </div>
               <div className="error-actions">
                 <button
                   className="btn-primary"
-                  onClick={() => dispatch({ type: "RETRY" })}
+                  onClick={() => {
+                    setErrorCountdown(5);
+                    dispatch({ type: "RETRY" });
+                  }}
                 >
                   <RefreshCw size={15} />
                   <span>Retry ({retryCount + 1})</span>
@@ -968,7 +1091,8 @@ const VideoPlayer = ({
                 <button
                   className="btn-secondary"
                   onClick={() => {
-                    if (onTimeout) onTimeout();
+                    if (onNextChannel) onNextChannel();
+                    else if (onTimeout) onTimeout();
                   }}
                 >
                   <SkipForward size={15} />
@@ -981,7 +1105,8 @@ const VideoPlayer = ({
                       hideChannel(channel.id);
                       markChannelDead(channel.id);
                     }
-                    if (onTimeout) onTimeout();
+                    if (onNextChannel) onNextChannel();
+                    else if (onTimeout) onTimeout();
                   }}
                   title="Hide this channel for the current session"
                 >

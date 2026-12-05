@@ -15,7 +15,7 @@ import {
   groupChannelsByCategory,
 } from "../utils/m3uParser";
 import { useWatchState } from "../hooks/useWatchState";
-import { isStaticDeployment } from "../utils/deployment";
+import { shouldUseServerProxy, buildApiUrl } from "../utils/deployment";
 import ChannelItem from "./ChannelItem";
 import ChannelInfoModal from "./ChannelInfoModal";
 import "./ChannelList.css";
@@ -209,7 +209,7 @@ const ChannelList = ({
   // Fetch EPG from cached backend endpoint when modalChannel changes
   useEffect(() => {
     if (!modalChannel) return;
-    if (isStaticDeployment) {
+    if (!shouldUseServerProxy) {
       setEpgResult({ current: null, next: null, upcoming: [] });
       setEpgError("");
       setEpgLoading(false);
@@ -231,7 +231,7 @@ const ChannelList = ({
       params.set("epgUrl", epgUrl);
     }
 
-    fetch(`/api/epg?${params.toString()}`)
+    fetch(buildApiUrl(`/api/epg?${params.toString()}`))
       .then((res) => {
         if (!res.ok) throw new Error("EPG request failed");
         return res.json();

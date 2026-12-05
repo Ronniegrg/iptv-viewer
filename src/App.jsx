@@ -8,8 +8,8 @@ import ChannelList from "./components/ChannelList";
 import LoadingSpinner from "./components/LoadingSpinner";
 import ErrorBoundary from "./components/ErrorBoundary";
 import ContinueWatching from "./components/ContinueWatching";
-import { getErrorDetails, classifyError } from "./utils/errorHandler";
-import { isStaticDeployment } from "./utils/deployment";
+import { getErrorDetails } from "./utils/errorHandler";
+import { shouldUseServerProxy, buildApiUrl } from "./utils/deployment";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import {
   PanelLeft,
@@ -168,14 +168,14 @@ function AppContent() {
       // Fall through to the server-side proxy when one is available.
     }
 
-    if (isStaticDeployment) {
+    if (!shouldUseServerProxy) {
       throw new Error(
         "This playlist could not be fetched directly. GitHub Pages requires playlist URLs that allow cross-origin requests (CORS)."
       );
     }
 
     const proxyResponse = await axios.get(
-      `/api/playlist?url=${encodeURIComponent(url)}`,
+      buildApiUrl(`/api/playlist?url=${encodeURIComponent(url)}`),
       { timeout: 15000, responseType: "text" }
     );
     return proxyResponse.data;
@@ -223,8 +223,7 @@ function AppContent() {
         const resolvedName = label || (parsed ? parsed.hostname : "Custom Playlist");
         applyLoadedPlaylist(rawText, resolvedName, url);
       } catch (err) {
-        const errorType = classifyError(err);
-        const errorInfo = getErrorDetails(errorType);
+        const errorInfo = getErrorDetails(err);
         setError(errorInfo.message);
         setUploadError(err.message || errorInfo.message);
       } finally {
@@ -266,6 +265,7 @@ function AppContent() {
 
     for (let offset = 1; offset <= channels.length; offset++) {
       const candidate = channels[(start + offset) % channels.length];
+      if (candidate.id === selectedChannel.id) continue;
       if (
         !hiddenChannelIds.has(candidate.id) &&
         !deadChannelIds.has(candidate.id)
@@ -276,6 +276,7 @@ function AppContent() {
     }
     for (let offset = 1; offset <= channels.length; offset++) {
       const candidate = channels[(start + offset) % channels.length];
+      if (candidate.id === selectedChannel.id) continue;
       if (!hiddenChannelIds.has(candidate.id)) {
         setSelectedChannel(candidate);
         return;
@@ -293,6 +294,7 @@ function AppContent() {
     for (let offset = 1; offset <= channels.length; offset++) {
       const candidate =
         channels[(start - offset + channels.length) % channels.length];
+      if (candidate.id === selectedChannel.id) continue;
       if (
         !hiddenChannelIds.has(candidate.id) &&
         !deadChannelIds.has(candidate.id)
@@ -304,6 +306,7 @@ function AppContent() {
     for (let offset = 1; offset <= channels.length; offset++) {
       const candidate =
         channels[(start - offset + channels.length) % channels.length];
+      if (candidate.id === selectedChannel.id) continue;
       if (!hiddenChannelIds.has(candidate.id)) {
         setSelectedChannel(candidate);
         return;

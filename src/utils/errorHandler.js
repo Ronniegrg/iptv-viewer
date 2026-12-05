@@ -41,24 +41,43 @@ export const ErrorMessages = {
 export const classifyError = (error) => {
   if (!error) return ErrorTypes.UNKNOWN;
 
-  // Network errors
+  if (typeof error === "string") {
+    if (Object.values(ErrorTypes).includes(error)) {
+      return error;
+    }
+    if (error === "hlsError") {
+      return ErrorTypes.STREAM;
+    }
+  }
+
+  const msg = (error.message || "").toLowerCase();
+  const code = (error.code || "").toLowerCase();
+
+  // Network / CORS / manifest load errors
   if (
-    error.message?.includes("Network Error") ||
-    error.message?.includes("networkError") ||
-    error.message?.includes("timeout") ||
-    error.message?.includes("network") ||
+    msg.includes("network error") ||
+    msg.includes("networkerror") ||
+    msg.includes("timeout") ||
+    msg.includes("network") ||
+    msg.includes("manifestloaderror") ||
+    msg.includes("levelloaderror") ||
+    msg.includes("fragloaderror") ||
+    msg.includes("keyloaderror") ||
+    msg.includes("cors") ||
+    code.includes("loaderror") ||
+    code.includes("timeout") ||
     error.type === "networkError"
   ) {
     return ErrorTypes.NETWORK;
   }
 
-  // Stream errors
+  // Stream / media errors
   if (
     error === "hlsError" ||
-    error.message?.includes("stream") ||
-    error.message?.includes("playback") ||
-    error.message?.includes("media") ||
-    error.message?.includes("HLS") ||
+    msg.includes("stream") ||
+    msg.includes("playback") ||
+    msg.includes("media") ||
+    msg.includes("hls") ||
     error.type === "mediaError" ||
     error.type === "STREAM_ERROR"
   ) {
@@ -67,18 +86,19 @@ export const classifyError = (error) => {
 
   // Playlist errors
   if (
-    error.message?.includes("playlist") ||
-    error.message?.includes("m3u") ||
-    error.message?.includes("parse")
+    msg.includes("playlist") ||
+    msg.includes("m3u") ||
+    msg.includes("parse")
   ) {
     return ErrorTypes.PLAYLIST;
   }
 
   // Validation errors
   if (
-    error.message?.includes("invalid") ||
-    error.message?.includes("validation") ||
-    error.message?.includes("format")
+    msg.includes("invalid") ||
+    msg.includes("validation") ||
+    msg.includes("format") ||
+    msg.includes("unsupported protocol")
   ) {
     return ErrorTypes.VALIDATION;
   }

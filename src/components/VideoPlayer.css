@@ -403,12 +403,57 @@
   margin-top: 8px;
 }
 
+.video-error-content .error-autoskip-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: var(--radius-md);
+}
+
+.video-error-content .error-autoskip-text {
+  font-size: 0.8125rem;
+  color: #cbd5e1;
+  text-align: left;
+}
+
+.video-error-content .error-autoskip-toggle {
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.video-error-content .error-autoskip-toggle:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.video-error-content .error-autoskip-toggle.is-on {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.video-error-content .error-autoskip-toggle.is-on:hover {
+  background: rgba(245, 158, 11, 0.2);
+}
+
 .video-error-content .error-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 10px;
-  margin-top: 20px;
+  margin-top: 16px;
 }
 
 .video-error-content .error-details {
